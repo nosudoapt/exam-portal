@@ -196,8 +196,8 @@ export function SubmissionsPage() {
             No submissions match your filters.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+          <div className="md:overflow-x-auto">
+            <table className="responsive-admin-table w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#EFECE4] bg-[#FAFAF7] text-xs font-semibold uppercase tracking-wider text-[#676D82]">
                   <th className="py-3.5 pl-5 pr-3">Candidate</th>
@@ -215,11 +215,11 @@ export function SubmissionsPage() {
                   const highTabs = row.tabSwitches >= 3;
                   return (
                     <tr key={row.attemptId} className="hover:bg-[#FAFAF7] transition-colors">
-                      <td className="py-3.5 pl-5 pr-3">
-                        <p className="font-semibold text-[#141726]">{row.candidate.name}</p>
-                        <p className="text-xs text-[#676D82]">{row.candidate.email}</p>
+                      <td data-label="Candidate" className="py-3.5 pl-5 pr-3">
+                        <p className="font-semibold text-[#141726] break-words [overflow-wrap:anywhere]">{row.candidate.name}</p>
+                        <p className="text-xs text-[#676D82] break-words [overflow-wrap:anywhere]">{row.candidate.email}</p>
                       </td>
-                      <td className="py-3.5 px-3 whitespace-nowrap">
+                      <td data-label="Submitted" className="py-3.5 px-3 whitespace-nowrap">
                         {row.submittedAt ? (
                           <div>
                             <p className="text-xs font-medium text-[#141726] tabular-nums">
@@ -237,7 +237,7 @@ export function SubmissionsPage() {
                           </span>
                         )}
                       </td>
-                      <td className="py-3.5 px-3 whitespace-nowrap tabular-nums">
+                      <td data-label="Score" className="py-3.5 px-3 whitespace-nowrap tabular-nums">
                         <span className="font-semibold text-[#141726]">
                           {row.score} / {row.totalMarks}
                         </span>
@@ -245,7 +245,7 @@ export function SubmissionsPage() {
                           {pct}%
                         </span>
                       </td>
-                      <td className="py-3.5 px-3 whitespace-nowrap">
+                      <td data-label="Tab Switches" className="py-3.5 px-3 whitespace-nowrap">
                         <span
                           className={cn(
                             "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums",
@@ -260,7 +260,7 @@ export function SubmissionsPage() {
                           {row.tabSwitches}
                         </span>
                       </td>
-                      <td className="py-3.5 px-3 whitespace-nowrap">
+                      <td data-label="Grading" className="py-3.5 px-3 whitespace-nowrap">
                         {row.needsManualMarking ? (
                           <span className="inline-flex items-center rounded-full border border-[#F6D8A4] bg-[#FEF7EA] px-2.5 py-0.5 text-xs font-medium text-[#8A4D06]">
                             Manual review pending
@@ -272,7 +272,7 @@ export function SubmissionsPage() {
                           </span>
                         )}
                       </td>
-                      <td className="py-3.5 pl-3 pr-5 text-right whitespace-nowrap">
+                      <td data-label="Actions" className="py-3.5 pl-3 pr-5 text-right whitespace-nowrap">
                         <Button
                           variant="outline"
                           size="sm"

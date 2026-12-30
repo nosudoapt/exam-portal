@@ -156,7 +156,7 @@ export function AdminOverviewPage() {
               const isSuccess = item.action.includes("approve") || item.action.includes("submit");
               const label = item.action.replace(/\./g, " ");
               return (
-                <li key={item.id} className="flex items-center justify-between gap-4 py-3.5">
+                <li key={item.id} className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-1.5 py-3.5">
                   <div className="flex items-center gap-3 min-w-0">
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#F3F2EC] text-[#1E2A5A]">
                       {isReject ? (
@@ -168,13 +168,13 @@ export function AdminOverviewPage() {
                       )}
                     </span>
                     <div className="min-w-0">
-                      <p className="text-sm font-medium text-[#141726] truncate capitalize">
+                      <p className="text-sm font-medium text-[#141726] break-words [overflow-wrap:anywhere] capitalize">
                         {label}{typeof item.metadata?.name === "string" ? `: ${item.metadata.name}` : ""}
                       </p>
-                      <p className="text-xs text-[#676D82] capitalize">{name}</p>
+                      <p className="text-xs text-[#676D82] break-words [overflow-wrap:anywhere] capitalize">{name}</p>
                     </div>
                   </div>
-                  <span className="text-xs text-[#676D82] whitespace-nowrap tabular-nums">
+                  <span className="pl-11 sm:pl-0 text-xs text-[#676D82] whitespace-nowrap tabular-nums">
                     {formatDateTime(item.createdAt)}
                   </span>
                 </li>

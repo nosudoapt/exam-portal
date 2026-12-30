@@ -209,7 +209,7 @@ export function AllowlistPage() {
                   className="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-[#FAFAF7]"
                 >
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-[#141726] truncate">{entry.email}</p>
+                    <p className="text-sm font-medium text-[#141726] break-all">{entry.email}</p>
                     <p className="text-xs text-[#676D82]">
                       Added {formatDateTime(entry.createdAt)}
                     </p>

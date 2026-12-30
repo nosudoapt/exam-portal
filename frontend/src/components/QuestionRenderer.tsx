@@ -62,22 +62,22 @@ export function QuestionRenderer({
   }
 
   return (
-    <article className="card-elevated rounded-2xl p-5 sm:p-8 transition-all">
+    <article className="card-elevated rounded-2xl p-5 sm:p-8 transition-all break-words [overflow-wrap:anywhere]">
       {/* Top metadata row */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#EFECE4]">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center rounded-lg bg-[#EEF1FA] px-2.5 py-1 text-xs font-semibold text-[#1E2A5A] tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 pb-4 border-b border-[#EFECE4] sm:gap-x-3">
+        <div className="contents sm:flex sm:flex-1 sm:min-w-0 sm:flex-wrap sm:items-center sm:gap-2">
+          <span className="order-1 inline-flex shrink-0 items-center rounded-lg bg-[#EEF1FA] px-2 sm:px-2.5 py-1 text-xs font-semibold text-[#1E2A5A] tabular-nums">
             Question {index + 1} of {total}
           </span>
           {sectionTitle && (
-            <span className="text-xs font-medium text-[#676D82] truncate max-w-[200px] sm:max-w-xs">
+            <span className="order-3 basis-full sm:order-2 sm:basis-auto min-w-0 text-xs font-medium leading-relaxed text-[#676D82] break-words [overflow-wrap:anywhere]">
               {sectionTitle}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="rounded-lg bg-[#F3F2EC] px-2.5 py-1 text-xs font-medium text-[#4E5468] tabular-nums">
+        <div className="order-2 ml-auto flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <span className="rounded-lg bg-[#F3F2EC] px-2 sm:px-2.5 py-1 text-xs font-medium text-[#4E5468] tabular-nums">
             {question.marks} {question.marks === 1 ? "mark" : "marks"}
           </span>
           {question.required && (

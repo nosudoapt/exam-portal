@@ -201,8 +201,8 @@ export function ApprovalsPage() {
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+          <div className="md:overflow-x-auto">
+            <table className="responsive-admin-table approvals-table w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#EFECE4] bg-[#FAFAF7] text-xs font-semibold uppercase tracking-wider text-[#676D82]">
                   <th className="py-3.5 pl-5 pr-2 w-10">
@@ -230,27 +230,27 @@ export function ApprovalsPage() {
                         checked ? "bg-[#F7F9FE]" : "hover:bg-[#FAFAF7]"
                       )}
                     >
-                      <td className="py-3.5 pl-5 pr-2">
+                      <td data-label="Select" className="py-3.5 pl-5 pr-2">
                         <Checkbox
                           checked={checked}
                           onCheckedChange={() => toggleOne(cand.id)}
                           aria-label={`Select ${cand.name}`}
                         />
                       </td>
-                      <td className="py-3.5 px-3">
-                        <p className="font-semibold text-[#141726]">{cand.name}</p>
-                        <p className="text-xs text-[#676D82]">{cand.email}</p>
+                      <td data-label="Candidate" className="py-3.5 px-3">
+                        <p className="font-semibold text-[#141726] break-words [overflow-wrap:anywhere]">{cand.name}</p>
+                        <p className="text-xs text-[#676D82] break-words [overflow-wrap:anywhere]">{cand.email}</p>
                       </td>
-                      <td className="py-3.5 px-3 text-xs text-[#4E5468] whitespace-nowrap tabular-nums">
+                      <td data-label="Phone" className="py-3.5 px-3 text-xs text-[#4E5468] whitespace-nowrap tabular-nums">
                         {cand.phone}
                       </td>
-                      <td className="py-3.5 px-3 text-xs text-[#676D82] whitespace-nowrap tabular-nums">
+                      <td data-label="Registered" className="py-3.5 px-3 text-xs text-[#676D82] whitespace-nowrap tabular-nums">
                         {formatDateTime(cand.createdAt)}
                       </td>
-                      <td className="py-3.5 px-3">
+                      <td data-label="Status" className="py-3.5 px-3">
                         <StatusBadge status={cand.status} />
                       </td>
-                      <td className="py-3.5 pl-3 pr-5 text-right whitespace-nowrap">
+                      <td data-label="Actions" className="py-3.5 pl-3 pr-5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           {cand.status !== "approved" && cand.status !== "submitted" && (
                             <Button

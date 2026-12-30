@@ -179,8 +179,8 @@ export function ExamsPage() {
                   </div>
                 </div>
 
-                <h2 className="mt-3 text-xl font-bold text-[#141726]">{exam.title}</h2>
-                <p className="mt-1.5 text-sm text-[#4E5468] line-clamp-2">{exam.description}</p>
+                <h2 className="mt-3 text-xl font-bold text-[#141726] break-words [overflow-wrap:anywhere]">{exam.title}</h2>
+                <p className="mt-1.5 text-sm text-[#4E5468] break-words [overflow-wrap:anywhere]">{exam.description}</p>
 
                 <div className="mt-4 grid grid-cols-3 gap-2">
                   <div className="rounded-xl bg-[#FAFAF7] border border-[#EFECE4] p-2.5">

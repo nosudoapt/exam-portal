@@ -61,6 +61,26 @@ export function ExamPage() {
   const warned5mRef = useRef(false);
   const warned1mRef = useRef(false);
   const clockOffsetRef = useRef(0);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [headerHeight, setHeaderHeight] = useState(0);
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const previous = root.style.scrollPaddingTop;
+    const update = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      setHeaderHeight(h);
+      root.style.scrollPaddingTop = `${h + 12}px`;
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      root.style.scrollPaddingTop = previous;
+    };
+  }, [loading]);
   const flaggedRef = useRef<Set<string>>(new Set());
 
   // Load exam & current attempt
@@ -340,19 +360,19 @@ export function ExamPage() {
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAF7] pb-24 lg:pb-12">
       {/* Sticky Exam Header */}
-      <header className="sticky top-0 z-30 border-b border-[#E7E5DE] bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-2 px-3 sm:px-6">
-          <div className="flex items-center gap-2.5 min-w-0">
+      <header ref={headerRef} className="sticky top-0 z-30 border-b border-[#E7E5DE] bg-white/95 backdrop-blur-md">
+        <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between gap-3 px-3 py-2.5 sm:px-6">
+          <div className="flex flex-1 items-center gap-2.5 min-w-0">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1E2A5A] text-white">
               <ShieldCheck className="h-4 w-4" />
             </span>
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-[#141726] truncate">
+              <p className="text-sm font-semibold leading-snug text-[#141726] text-balance break-words [overflow-wrap:anywhere]">
                 {exam?.title || "Assessment"}
               </p>
               <div
                 aria-live="polite"
-                className="flex items-center gap-1.5 text-[11px] text-[#676D82]"
+                className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#676D82]"
               >
                 {saveState === "saving" && (
                   <>
@@ -500,7 +520,7 @@ export function ExamPage() {
           </div>
 
           {/* Desktop Right Side Navigator */}
-          <aside className="hidden lg:block lg:col-span-4 sticky top-24">
+          <aside className="hidden lg:block lg:col-span-4 sticky top-24" style={headerHeight ? { top: headerHeight + 24 } : undefined}>
             <div className="card-elevated rounded-2xl p-5">
               <NavigatorGrid />
               <div className="mt-5 pt-4 border-t border-[#EFECE4]">
@@ -653,7 +673,7 @@ export function ExamPage() {
                     }}
                     className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#F6D8A4] bg-[#FEF7EA]/60 px-3.5 py-2.5 text-left text-sm hover:bg-[#FEF7EA] cursor-pointer"
                   >
-                    <span className="truncate font-medium text-[#141726]">
+                    <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] font-medium text-[#141726]">
                       Q{i + 1}. {q.prompt}
                     </span>
                     <span className="text-xs font-semibold text-[#1E2A5A] shrink-0">Jump</span>
@@ -679,7 +699,7 @@ export function ExamPage() {
                     }}
                     className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#E7E5DE] bg-white px-3.5 py-2.5 text-left text-sm hover:bg-[#FAFAF7] cursor-pointer"
                   >
-                    <span className="truncate text-[#141726]">
+                    <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[#141726]">
                       Q{i + 1}. {q.prompt}
                     </span>
                     <span className="text-xs font-semibold text-[#1E2A5A] shrink-0">Answer</span>

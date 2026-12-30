@@ -125,11 +125,11 @@ function SortableQuestionRow({
             </span>
           )}
           {sectionTitle && (
-            <span className="text-xs text-[#676D82] truncate max-w-[220px]">{sectionTitle}</span>
+            <span className="min-w-0 max-w-full text-xs text-[#676D82] break-words [overflow-wrap:anywhere]">{sectionTitle}</span>
           )}
         </div>
 
-        <p className="mt-2 text-sm sm:text-[15px] font-medium text-[#141726] leading-snug">
+        <p className="mt-2 text-sm sm:text-[15px] font-medium text-[#141726] leading-snug break-words [overflow-wrap:anywhere]">
           {question.prompt}
         </p>
 

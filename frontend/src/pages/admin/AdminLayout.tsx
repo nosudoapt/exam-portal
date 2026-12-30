@@ -141,8 +141,8 @@ export function AdminLayout() {
 
       <div className="border-t border-[#EFECE4] p-4 space-y-3">
         <div className="rounded-xl bg-[#FAFAF7] border border-[#E7E5DE] px-3 py-2.5">
-          <p className="text-xs font-semibold text-[#141726] truncate">{admin.name}</p>
-          <p className="text-[11px] text-[#676D82] truncate">{admin.email}</p>
+          <p className="text-xs font-semibold text-[#141726] break-words [overflow-wrap:anywhere]">{admin.name}</p>
+          <p className="text-[11px] text-[#676D82] break-all">{admin.email}</p>
         </div>
         <div className="flex items-center justify-between gap-2">
           <Button variant="ghost" size="sm" asChild className="flex-1 justify-start px-2">

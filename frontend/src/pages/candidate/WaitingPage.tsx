@@ -177,7 +177,7 @@ export function WaitingPage() {
               <div className="mt-7 rounded-2xl border border-[#D4DCF3] bg-[#F7F9FE] p-4 sm:p-5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wider text-[#1E2A5A]">
-                    Your Personal Access Code
+                    Your Access Code
                   </span>
                   <Button
                     type="button"
@@ -206,7 +206,7 @@ export function WaitingPage() {
                   <Smartphone className="h-4 w-4 shrink-0 text-[#1E2A5A] mt-0.5" />
                   <span>
                     Save this code now. For security it is only displayed here; you will need it
-                    along with <span className="font-medium text-[#141726]">{candidate.email}</span>{" "}
+                    along with <span className="font-medium text-[#141726] [overflow-wrap:anywhere]">{candidate.email}</span>{" "}
                     if you resume on another device.
                   </span>
                 </p>
@@ -215,8 +215,8 @@ export function WaitingPage() {
 
             {/* Candidate details & live poll footer */}
             <div className="mt-6 pt-4 border-t border-[#EFECE4] flex flex-wrap items-center justify-between gap-2 text-xs text-[#676D82]">
-              <span className="truncate max-w-[220px]">{candidate.email}</span>
-              <span aria-live="polite" className="tabular-nums">
+              <span className="min-w-0 break-all">{candidate.email}</span>
+              <span aria-live="polite" className="tabular-nums sm:text-right">
                 {candidate.status === "pending"
                   ? lastChecked
                     ? `Auto-checking (last ${lastChecked})`
