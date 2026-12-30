@@ -241,6 +241,14 @@ candidatesRouter.post("/candidates/resume", async (req: Request, res: Response) 
     }
 
     const email = normalizeEmail(req.body?.email);
+    if (email) {
+      const emailRl = await checkRateLimit(`resume_email:${email}`, 10, 900);
+      if (!emailRl.allowed) {
+        res.setHeader("Retry-After", String(emailRl.retryAfterSeconds));
+        res.status(429).json({ error: "rate_limited", message: "Too many resume attempts for this email. Please try again later." });
+        return;
+      }
+    }
     const accessCodeRaw = typeof req.body?.accessCode === "string" ? req.body.accessCode.trim() : "";
     const examId = typeof req.body?.examId === "string" && req.body.examId ? req.body.examId : undefined;
 

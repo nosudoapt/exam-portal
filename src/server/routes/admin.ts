@@ -138,6 +138,14 @@ adminRouter.post("/admin/login", async (req: Request, res: Response) => {
     }
 
     const email = normalizeEmail(req.body?.email);
+    if (email) {
+      const emailRl = await checkRateLimit(`admin_login_email:${email}`, 10, 900);
+      if (!emailRl.allowed) {
+        res.setHeader("Retry-After", String(emailRl.retryAfterSeconds));
+        res.status(429).json({ error: "rate_limited", message: "Too many login attempts for this account. Please wait and try again." });
+        return;
+      }
+    }
     const password = typeof req.body?.password === "string" ? req.body.password : "";
     if (!email || !password) {
       res.status(401).json({ error: "invalid_credentials", message: "Email and password are required." });
