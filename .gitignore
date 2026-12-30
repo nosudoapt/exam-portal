@@ -1,0 +1,12 @@
+node_modules/
+frontend/node_modules/
+frontend/dist/
+server-compiled/
+api/assets.mjs
+.env
+.env.local
+.env.*.local
+ADMIN_CREDENTIALS.txt
+.vercel/
+*.log
+.DS_Store

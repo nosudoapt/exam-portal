@@ -1,0 +1,35 @@
+{
+  "name": "exam-portal",
+  "private": true,
+  "type": "module",
+  "description": "Zero-cost Volunteer Exam Portal (Vite React + Express + Neon Postgres on Vercel)",
+  "engines": {
+    "node": ">=20.x"
+  },
+  "scripts": {
+    "db:migrate": "tsx db/migrate.ts",
+    "db:seed": "tsx db/seed.ts",
+    "typecheck": "tsc --noEmit",
+    "build:frontend": "cd frontend && npm run build",
+    "build": "npm run build:frontend && tsc -p tsconfig.build.json && node scripts/build.mjs",
+    "start": "tsx src/server/index.ts",
+    "test:e2e": "tsx tests/e2e.test.ts",
+    "test": "npm run test:e2e"
+  },
+  "dependencies": {
+    "@vercel/functions": "^2.0.0",
+    "bcryptjs": "^2.4.3",
+    "compression": "^1.8.2",
+    "express": "^4.21.2",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/compression": "^1.7.5",
+    "@types/express": "^4.17.25",
+    "@types/node": "^22.10.0",
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
