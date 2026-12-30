@@ -1,5 +1,5 @@
 /**
- * Exam Portal API Contract (v1)
+ * Exam Portal API Contract (v2)
  * Shared between backend (src/server) and Studio frontend (frontend/).
  */
 
@@ -16,15 +16,61 @@ export type QuestionType =
   | "dropdown"
   | "true_false"
   | "short_answer"
-  | "paragraph";
+  | "paragraph"
+  | "written"
+  | "file_upload";
 
 export type AnswerValue = string | string[] | null;
 
 export type AttemptEventType = "tab_hidden" | "tab_visible" | "fullscreen_exit";
 
+export interface RegistrationField {
+  key: string;
+  label: string;
+  type: "text" | "number";
+  required: boolean;
+  placeholder?: string;
+  pattern?: string;
+  maxLength?: number;
+}
+
+export interface QuestionPart {
+  label: string;
+  text: string;
+  marks?: number;
+}
+
+export interface QuestionAlternative {
+  prompt?: string;
+  parts?: QuestionPart[];
+}
+
+export interface AnswerSheet {
+  id: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+}
+
+export interface AdminAnswerSheet extends AnswerSheet {
+  viewUrl: string;
+  downloadUrl: string;
+}
+
+export interface SectionTotal {
+  sectionId: string;
+  title: string;
+  score: number;
+  max: number;
+}
+
 export interface ApiError {
   error:
     | "invalid_input"
+    | "invalid_field"
+    | "invalid_type"
+    | "too_large"
     | "unauthorized"
     | "forbidden"
     | "not_found"
@@ -34,12 +80,15 @@ export interface ApiError {
     | "not_approved"
     | "already_submitted"
     | "attempt_closed"
+    | "attempt_expired"
+    | "answer_sheet_required"
     | "invalid_credentials"
     | "rate_limited"
     | "payload_too_large"
     | "no_published_exam"
     | "csrf_rejected"
     | "internal_error";
+  field?: string;
   message?: string;
   details?: unknown;
 }
@@ -59,6 +108,12 @@ export interface PublicExam {
   questionCount: number;
   totalMarks: number;
   instructions: string;
+  headerLines: string[];
+  registrationFields: RegistrationField[];
+  requireAnswerSheet: boolean;
+  answerSheetGraceMinutes: number;
+  answerSheetMaxBytes: number;
+  answerSheetAccept: string[];
   opensAt: string | null;
   closesAt: string | null;
   registrationOpen: boolean;
@@ -68,8 +123,10 @@ export interface CandidateAttemptSummary {
   id: string;
   startedAt: string;
   deadlineAt: string;
+  uploadDeadlineAt: string;
   submittedAt: string | null;
   autoSubmitted?: boolean;
+  answerSheetMissing?: boolean;
   score?: number | null;
   totalMarks?: number;
 }
@@ -80,6 +137,7 @@ export interface Candidate {
   name: string;
   email: string;
   phone: string;
+  extra: Record<string, string>;
   /**
    * Stored hashed on the server. Plaintext code is returned only from
    * POST /api/candidates/register (and echoed on resume). GET /api/candidates/me returns null.
@@ -95,6 +153,7 @@ export interface RegisterRequest {
   name: string;
   email: string;
   phone: string;
+  extra?: Record<string, string>;
   examId?: string;
 }
 
@@ -120,6 +179,7 @@ export interface ExamSection {
   examId: string;
   title: string;
   description?: string | null;
+  banner?: string | null;
   position: number;
 }
 
@@ -133,11 +193,14 @@ export interface PublicQuestion {
   id: string;
   sectionId?: string | null;
   position: number;
+  number?: number | null;
   type: QuestionType;
   prompt: string;
   helpText?: string | null;
   imageUrl?: string | null;
   options?: QuestionOption[];
+  parts?: QuestionPart[];
+  alternatives?: QuestionAlternative[];
   marks: number;
   required: boolean;
 }
@@ -147,7 +210,7 @@ export interface AdminQuestion extends PublicQuestion {
   /**
    * For multiple_choice / dropdown / true_false: option id string (or "true"/"false").
    * For checkboxes: array of correct option id strings.
-   * For short_answer / paragraph: optional reference answer string or null (graded manually).
+   * For short_answer / paragraph / written / file_upload: optional reference string or null.
    */
   correctAnswer: string | string[] | null;
 }
@@ -157,17 +220,20 @@ export interface AttemptPayload {
     id: string;
     startedAt: string;
     deadlineAt: string;
+    uploadDeadlineAt: string;
     serverNow: string;
     submittedAt?: string | null;
     autoSubmitted?: boolean;
+    answerSheetMissing?: boolean;
   };
-  sections: Array<{ id: string; title: string; description?: string | null }>;
+  sections: Array<{ id: string; title: string; description?: string | null; banner?: string | null }>;
   questions: PublicQuestion[];
 }
 
 export interface CurrentAttemptResponse extends AttemptPayload {
   answers: Record<string, AnswerValue>;
   flagged: string[];
+  answerSheet: AnswerSheet | null;
 }
 
 export interface SaveAnswerRequest {
@@ -177,6 +243,25 @@ export interface SaveAnswerRequest {
 
 export interface SaveAnswerResponse {
   savedAt: string;
+}
+
+export interface AnswerSheetUploadUrlRequest {
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
+export interface AnswerSheetUploadUrlResponse {
+  uploadUrl: string;
+  method: "PUT";
+  headers: Record<string, string>;
+  key: string;
+  expiresAt: string;
+}
+
+export interface AnswerSheetCompleteRequest {
+  key: string;
+  filename?: string;
 }
 
 export interface AttemptEventRequest {
@@ -196,6 +281,7 @@ export interface SubmitAttemptRequest {
 export interface SubmitAttemptResponse {
   submittedAt: string;
   autoSubmitted: boolean;
+  answerSheetMissing: boolean;
   score?: number;
   totalMarks?: number;
   needsManualMarking: boolean;
@@ -281,6 +367,12 @@ export interface AdminExam {
   title: string;
   description: string;
   instructions: string;
+  headerLines: string[];
+  registrationFields: RegistrationField[];
+  requireAnswerSheet: boolean;
+  answerSheetGraceMinutes: number;
+  answerSheetMaxBytes: number;
+  answerSheetAccept: string[];
   durationMinutes: number;
   opensAt: string | null;
   closesAt: string | null;
@@ -299,6 +391,12 @@ export interface CreateExamRequest {
   title: string;
   description?: string;
   instructions?: string;
+  headerLines?: string[];
+  registrationFields?: RegistrationField[];
+  requireAnswerSheet?: boolean;
+  answerSheetGraceMinutes?: number;
+  answerSheetMaxBytes?: number;
+  answerSheetAccept?: string[];
   durationMinutes: number;
   opensAt?: string | null;
   closesAt?: string | null;
@@ -314,11 +412,14 @@ export type UpdateExamRequest = Partial<CreateExamRequest>;
 export interface CreateQuestionRequest {
   sectionId?: string | null;
   position?: number;
+  number?: number | null;
   type: QuestionType;
   prompt: string;
   helpText?: string | null;
   imageUrl?: string | null;
   options?: QuestionOption[];
+  parts?: QuestionPart[];
+  alternatives?: QuestionAlternative[];
   correctAnswer?: string | string[] | null;
   marks: number;
   required?: boolean;
@@ -348,10 +449,13 @@ export interface SubmissionSummary {
     name: string;
     email: string;
     phone: string;
+    extra: Record<string, string>;
   };
   startedAt: string;
   submittedAt: string | null;
   autoSubmitted: boolean;
+  answerSheetMissing: boolean;
+  hasAnswerSheet: boolean;
   score: number;
   totalMarks: number;
   tabSwitches: number;
@@ -362,11 +466,15 @@ export interface SubmissionAnswerDetail {
   questionId: string;
   sectionId: string | null;
   position: number;
+  number: number | null;
   type: QuestionType;
   prompt: string;
   imageUrl: string | null;
   options?: QuestionOption[];
+  parts?: QuestionPart[];
+  alternatives?: QuestionAlternative[];
   marksPossible: number;
+  maxMarks: number;
   correctAnswer: string | string[] | null;
   candidateValue: AnswerValue;
   flagged: boolean;
@@ -378,6 +486,8 @@ export interface SubmissionAnswerDetail {
 }
 
 export interface SubmissionDetail extends SubmissionSummary {
+  answerSheet: AdminAnswerSheet | null;
+  sectionTotals: SectionTotal[];
   answers: SubmissionAnswerDetail[];
   events: Array<{ type: AttemptEventType; at: string }>;
 }
@@ -395,4 +505,5 @@ export interface UpdateManualMarkResponse {
   attemptScore: number;
   totalMarks: number;
   needsManualMarking: boolean;
+  sectionTotals: SectionTotal[];
 }

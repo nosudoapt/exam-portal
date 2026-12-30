@@ -1,14 +1,39 @@
-# Exam Portal API Contract (v1)
+# Exam Portal API Contract (v2)
 
-Single Vercel app serving the Vite React frontend (`frontend/dist`) alongside the serverless Express API at `/api/*`. Zero third-party API keys; backed by Neon Postgres.
+Single Vercel app serving the Vite React frontend (`frontend/dist`) alongside the serverless Express API at `/api/*`. Backed by Neon Postgres and a private Vercel Blob store for candidate answer-sheet PDFs/images.
+
+## v2 Changes (Studio Contract Adopted)
+
+1. **Per-exam registration fields & metadata on `PublicExam` / `AdminExam`**:
+   - Added `registrationFields: RegistrationField[]` (Mock 4: `[{ key: "rollNumber", label: "Roll number", type: "text", required: true }]`), `headerLines: string[]`, `requireAnswerSheet: boolean`, `answerSheetGraceMinutes: number` (default 10), `answerSheetMaxBytes: number` (10485760), `answerSheetAccept: string[]` (`application/pdf`, `image/jpeg`, `image/png`, `image/webp`, `image/heic`).
+   - `POST /api/candidates/register` accepts `extra?: Record<string, string>`. Missing or invalid required fields return `400 { error: "invalid_field", field, message }`.
+   - `Candidate`, `AdminCandidate`, `SubmissionSummary`, and `SubmissionDetail` include `extra: Record<string, string>`.
+2. **Sections & Question Types**:
+   - `Section` adds `banner?: string | null`.
+   - `Question.type` adds `"written"` (display-only, no candidate input/autosave, manually marked by admin) and `"file_upload"` (final required answer-sheet upload question).
+   - `Question` adds `number?: number | null` (1-16 for MCQs, 17-33 for written), `parts?: [{ label, text, marks? }]`, and `alternatives?: [{ prompt?, parts? }]` for OR blocks.
+3. **Direct Client Answer-Sheet Upload (Private Vercel Blob)**:
+   - `POST /api/attempts/current/answer-sheet/upload-url` `{ filename, contentType, sizeBytes }` -> `{ uploadUrl, method: "PUT", headers, key, expiresAt }` (400 `invalid_type` | `too_large`).
+   - Client uploads the file directly via XHR `PUT` to `uploadUrl` (`https://vercel.com/api/blob/?pathname=...`) with the returned `headers` (supports real upload progress and files up to 10 MB, bypassing Vercel's 4.5 MB function body limit).
+   - `POST /api/attempts/current/answer-sheet/complete` `{ key, filename? }` -> `AnswerSheet { id, filename, contentType, sizeBytes, uploadedAt }`. Verifies blob existence, size, and content type server-side via Vercel Blob `head()`/`get()`, and deletes any previous blob when replacing.
+   - **CSP**: `connect-src 'self' https://vercel.com` allows the direct Blob PUT.
+4. **Upload Grace Period & Deadlines**:
+   - `attempt` adds `uploadDeadlineAt` (= `deadlineAt + answerSheetGraceMinutes`).
+   - Between `deadlineAt` and `uploadDeadlineAt`: `PUT /api/attempts/current/answers/:questionId` returns `409 { error: "attempt_expired" }`, while `upload-url`, `complete`, and `submit` continue to work.
+   - `POST /api/attempts/current/submit` returns `409 { error: "answer_sheet_required" }` if `exam.requireAnswerSheet` is true and no sheet has been uploaded (unless `auto: true`).
+   - Auto-submit occurs lazily at `uploadDeadlineAt`, setting `autoSubmitted: true` and `answerSheetMissing: true` if no sheet was uploaded.
+5. **Admin Submission Detail, Section Totals & Private Proxy Routes**:
+   - `SubmissionDetail` adds `candidate.extra`, `answerSheet: { id, filename, contentType, sizeBytes, uploadedAt, viewUrl, downloadUrl } | null`, `answerSheetMissing`, `sectionTotals: [{ sectionId, title, score, max }]`, and includes `written` questions in `answers` with `maxMarks` + `manualMarks`.
+   - `viewUrl` = `/api/admin/submissions/:attemptId/answer-sheet` (sets `Content-Disposition: inline`, `X-Frame-Options: SAMEORIGIN`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'self'` so the admin UI can iframe/preview it on the same origin).
+   - `downloadUrl` = `/api/admin/submissions/:attemptId/answer-sheet?download=1` (sets `Content-Disposition: attachment`).
+   - `GET /api/admin/submissions/export.csv` adds `roll_number` (and any exam `registrationFields`) plus per-section subtotal columns.
 
 ## Deviations from Studio proposal
 
-1. **`GET /api/candidates/me` returns `accessCode: null`**: Access codes are stored hashed in Postgres (never plaintext). The plaintext 6-character code is returned once from `POST /api/candidates/register` (and echoed back from `POST /api/candidates/resume`). The frontend should display and optionally hold the code from the register response in component/session state on the waiting screen.
-2. **`POST /api/candidates/register` and `POST /api/candidates/resume` also return `token`**: In addition to setting the `HttpOnly` `ep_candidate` cookie, both responses include `token` so clients that want `Authorization: Bearer <token>` can use it directly.
-3. **List endpoints wrap arrays in named keys** (e.g. `{ candidates }`, `{ entries }`, `{ exams }`, `{ sections }`, `{ questions }`, `{ submissions }`, `{ logs }`) for forward compatibility, while `GET /api/admin/overview`, `GET /api/public/exam`, `GET /api/candidates/me`, `POST /api/attempts/start`, `GET /api/attempts/current`, `GET /api/admin/submissions/:attemptId` return the exact top-level shapes proposed.
-4. **Section update/delete routes**: `GET/POST /api/admin/exams/:id/sections` plus `PATCH/DELETE /api/admin/sections/:id`.
-5. **Upload input formats**: `POST /api/admin/uploads` accepts `multipart/form-data` (field `file`), JSON `{ filename?, contentType, dataBase64 }`, or raw `image/*` body. Max size: 300 KB (stored in Postgres `bytea`, served at `/api/images/:id`).
+1. **`GET /api/candidates/me` returns `accessCode: null`**: Access codes are stored hashed in Postgres. Plaintext code is returned once from `POST /api/candidates/register` (and echoed on resume).
+2. **`POST /api/attempts/current/answer-sheet/complete` accepts optional `filename`**: So the original user-friendly filename is preserved cleanly even though the Blob key uses a random prefix.
+3. **`SubmissionAnswerDetail` includes both `marksPossible` (v1) and `maxMarks` (v2)** for backward compatibility.
+4. **Private Blob delivery uses admin-authenticated proxy routes** (`viewUrl` / `downloadUrl`) rather than exposing direct Blob URLs; no third-party or storage host needs to be added to `img-src` or `frame-src`, only `https://vercel.com` in `connect-src`.
 
 ---
 
@@ -16,132 +41,52 @@ Single Vercel app serving the Vite React frontend (`frontend/dist`) alongside th
 
 - **Candidate session**: `ep_candidate` cookie (`HttpOnly; SameSite=Lax; Path=/; Secure` in production) OR `Authorization: Bearer <token>`.
 - **Admin session**: `ep_admin` cookie (`HttpOnly; SameSite=Lax; Path=/; Secure` in production) from `POST /api/admin/login`.
-- **CSRF protection**: Mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) verify that `Origin` (or `Referer`) matches the request `Host` when an `Origin` header is present.
+- **CSRF protection**: Mutating requests verify `Origin` matches `Host` when present.
 - **Rate limiting (Postgres-backed)**:
-  - `POST /api/candidates/register`: 10 requests / 15 min per IP
-  - `POST /api/candidates/resume`: 15 requests / 15 min per IP
-  - `POST /api/admin/login`: 10 requests / 15 min per IP
-  - Returns `429 { error: "rate_limited", message }` with `Retry-After` header.
-- **Security headers**: `Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`.
+  - `POST /api/candidates/register`: 10 req / 15 min per IP
+  - `POST /api/candidates/resume`: 15 req / 15 min per IP, 10 req / 15 min per email
+  - `POST /api/admin/login`: 10 req / 15 min per IP, 10 req / 15 min per email
+- **Security headers**:
+  - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://vercel.com; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`
+  - `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`
+  - Exception: `GET /api/admin/submissions/:attemptId/answer-sheet` sets `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: default-src 'none'; frame-ancestors 'self'` so the admin UI can embed PDF/image sheets safely.
 
 ---
 
-## Public Endpoints
+## Endpoint Reference
 
-### `GET /api/health`
-Returns `200 { ok: true, db: "ok", region: string, serverNow: string }`.
+### Public
+- `GET /api/health` -> `HealthResponse`
+- `GET /api/public/exam?examId=` -> `PublicExam`
+- `GET /api/images/:id` -> image bytes (question diagram)
 
-### `GET /api/public/exam`
-Optional query: `?examId=<uuid>`. Defaults to the latest published exam.
-Returns `200 PublicExam` or `404 { error: "no_published_exam" }`.
+### Candidate
+- `POST /api/candidates/register` `{ name, email, phone, extra?, examId? }` -> `201 { candidate, accessCode, token }`
+- `POST /api/candidates/resume` `{ email, accessCode, examId? }` -> `200 { candidate, token }`
+- `GET /api/candidates/me` -> `200 Candidate`
+- `POST /api/candidates/logout` -> `200 { ok: true }`
 
-### `GET /api/images/:id`
-Serves an uploaded question image from Postgres `bytea` with `Cache-Control: public, max-age=86400, immutable`.
+### Attempts & Answer Sheet
+- `POST /api/attempts/start` -> `200 AttemptPayload`
+- `GET /api/attempts/current` -> `200 CurrentAttemptResponse`
+- `PUT /api/attempts/current/answers/:questionId` `{ value, flagged? }` -> `200 { savedAt }` (409 `attempt_expired` after `deadlineAt`, 409 `attempt_closed` after submission)
+- `POST /api/attempts/current/answer-sheet/upload-url` `{ filename, contentType, sizeBytes }` -> `200 AnswerSheetUploadUrlResponse`
+- `POST /api/attempts/current/answer-sheet/complete` `{ key, filename? }` -> `200 AnswerSheet`
+- `POST /api/attempts/current/events` `{ type, at? }` -> `200 { ok: true, tabSwitches }`
+- `POST /api/attempts/current/submit` `{ auto? }` -> `200 SubmitAttemptResponse`
 
----
-
-## Candidate Endpoints
-
-### `POST /api/candidates/register`
-Body: `{ name, email, phone, examId? }`
-- Validates Indian `+91` 10-digit mobile numbers (starting 6-9, e.g. `+919876543210` or `9876543210`) and international E.164 (`+<country><digits>`, 8-15 digits).
-- If email is on allowlist OR exam `autoApprove` is true -> status `approved`.
-- If exam `requireAllowlist` is true and email is not on allowlist -> `403 { error: "not_allowlisted" }`.
-- If email already registered for this exam -> `409 { error: "email_exists" }`.
-- If exam is closed or unpublished -> `403 { error: "registration_closed" }`.
-- Sets `ep_candidate` cookie. Returns `201 { candidate, accessCode, token }`.
-
-### `POST /api/candidates/resume`
-Body: `{ email, accessCode, examId? }`
-- Requires both valid email AND matching 6-character access code. Email alone is always rejected with `401 { error: "invalid_credentials" }`.
-- Sets `ep_candidate` cookie. Returns `200 { candidate, token }`.
-
-### `GET /api/candidates/me`
-Auth: Candidate. Polled every ~5s on waiting screen.
-Returns `200 Candidate` (`accessCode: null`). Lazily finalizes timed-out attempts.
-
-### `POST /api/candidates/logout`
-Auth: Candidate. Clears `ep_candidate` cookie. Returns `200 { ok: true }`.
-
----
-
-## Attempt Endpoints (Auth: Candidate)
-
-### `POST /api/attempts/start`
-Starts (or resumes if already `in_progress` and before `deadlineAt`) the candidate's single attempt for their exam.
-- Returns `200 AttemptPayload` with server-authoritative `startedAt`, `deadlineAt`, `serverNow`, `sections`, and `questions` (stripped of `correctAnswer`, deterministically shuffled per attempt when `exam.shuffleQuestions` is true).
-- Errors: `403 not_approved`, `409 already_submitted`.
-
-### `GET /api/attempts/current`
-Returns `200 CurrentAttemptResponse` including saved `answers` map and `flagged` question IDs. Lazily auto-submits if `now >= deadlineAt`.
-
-### `PUT /api/attempts/current/answers/:questionId`
-Body: `{ value: string | string[] | null, flagged?: boolean }`
-Autosaves one answer. Rejects with `409 { error: "attempt_closed" }` if submitted or past `deadlineAt`. Returns `200 { savedAt }`.
-
-### `POST /api/attempts/current/events`
-Body: `{ type: "tab_hidden" | "tab_visible" | "fullscreen_exit", at?: string }`
-Logs proctoring event and increments `tabSwitches` on `tab_hidden`. Returns `200 { ok: true, tabSwitches }`.
-
-### `POST /api/attempts/current/submit`
-Body: `{ auto?: boolean }`
-Finalizes attempt, auto-grades objective questions (`multiple_choice`, `checkboxes`, `dropdown`, `true_false`), and flags `short_answer` / `paragraph` for manual marking.
-Returns `200 { submittedAt, autoSubmitted, score?, totalMarks?, needsManualMarking }` (`score` omitted when `exam.showScore` is false).
-
----
-
-## Admin Endpoints
-
-### Auth
-- `POST /api/admin/login` `{ email, password }` -> `200 { admin }` (sets `ep_admin` cookie)
-- `POST /api/admin/logout` -> `200 { ok: true }`
-- `GET /api/admin/me` -> `200 { admin }`
-
-### Dashboard & Queue
-- `GET /api/admin/overview` -> `200 AdminOverviewResponse`
-- `GET /api/admin/candidates?status=&q=&examId=` -> `200 { candidates: AdminCandidate[] }`
-- `POST /api/admin/candidates/decision` `{ ids, decision: "approve" | "reject", reason? }` -> `200 { updated, candidates }`
-
-### Allowlist
-- `GET /api/admin/allowlist?q=` -> `200 { entries: AllowlistEntry[] }`
-- `POST /api/admin/allowlist` `{ emails?, csv?, note? }` or raw `text/csv` -> `200 { added, duplicates, invalid, autoApprovedPending }` (automatically approves any matching `pending` candidates)
-- `DELETE /api/admin/allowlist/:id` -> `200 { ok: true }`
-
-### Exams, Sections & Questions
-- `GET /api/admin/exams` -> `200 { exams: AdminExam[] }`
-- `POST /api/admin/exams` -> `201 { exam: AdminExam }`
-- `GET /api/admin/exams/:id` -> `200 { exam: AdminExam }`
-- `PATCH /api/admin/exams/:id` -> `200 { exam: AdminExam }`
-- `DELETE /api/admin/exams/:id` -> `200 { ok: true }`
-- `GET /api/admin/exams/:id/sections` -> `200 { sections: ExamSection[] }`
-- `POST /api/admin/exams/:id/sections` -> `201 { section: ExamSection }`
-- `PATCH /api/admin/sections/:id` -> `200 { section: ExamSection }`
-- `DELETE /api/admin/sections/:id` -> `200 { ok: true }`
-- `GET /api/admin/exams/:id/questions` -> `200 { questions: AdminQuestion[] }`
-- `POST /api/admin/exams/:id/questions` -> `201 { question: AdminQuestion }`
-- `PATCH /api/admin/questions/:id` -> `200 { question: AdminQuestion }`
-- `DELETE /api/admin/questions/:id` -> `200 { ok: true }`
-- `POST /api/admin/exams/:id/questions/reorder` `{ ids }` -> `200 { ok: true }`
-- `POST /api/admin/questions/:id/duplicate` -> `201 { question: AdminQuestion }`
-- `POST /api/admin/exams/:id/questions/import` (CSV body or `{ csv }`) -> `200 QuestionImportResponse`
-
-#### Question CSV Import Format
-Header row:
-```csv
-section,type,prompt,helpText,options,correctAnswer,marks,required
-```
-- `type`: `multiple_choice`, `checkboxes`, `dropdown`, `true_false`, `short_answer`, `paragraph`
-- `options`: pipe-separated labels for choice types (e.g. `Paris|London|Berlin|Madrid`)
-- `correctAnswer`: matching option label(s) separated by `|` for `checkboxes`, `true`/`false` for `true_false`, or reference text for open questions
-- `marks`: positive number (e.g. `2`)
-- `required`: `true` or `false` (defaults to `true`)
-
-### Uploads
-- `POST /api/admin/uploads` -> `201 { id, url, contentType, sizeBytes }` (max 300 KB, PNG/JPEG/WebP/GIF/SVG)
-
-### Submissions & Audit
-- `GET /api/admin/submissions?examId=&status=&q=&minScore=&maxScore=` -> `200 { submissions: SubmissionSummary[] }`
-- `GET /api/admin/submissions/:attemptId` -> `200 SubmissionDetail`
-- `PATCH /api/admin/submissions/:attemptId/marks` `{ questionId, marks, comment? }` -> `200 UpdateManualMarkResponse`
-- `GET /api/admin/submissions/export.csv?examId=` -> `200 text/csv`
-- `GET /api/admin/audit-logs?limit=` -> `200 { logs: AuditEvent[] }`
+### Admin
+- `POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/me`
+- `GET /api/admin/overview`
+- `GET /api/admin/candidates?status=&q=&examId=`, `POST /api/admin/candidates/decision`
+- `GET/POST /api/admin/allowlist`, `DELETE /api/admin/allowlist/:id`
+- `GET/POST /api/admin/exams`, `GET/PATCH/DELETE /api/admin/exams/:id`
+- `GET/POST /api/admin/exams/:id/sections`, `PATCH/DELETE /api/admin/sections/:id`
+- `GET/POST /api/admin/exams/:id/questions`, `PATCH/DELETE /api/admin/questions/:id`, `POST /api/admin/exams/:id/questions/reorder`, `POST /api/admin/questions/:id/duplicate`, `POST /api/admin/exams/:id/questions/import`
+- `POST /api/admin/uploads`
+- `GET /api/admin/submissions?examId=&status=&q=&minScore=&maxScore=`
+- `GET /api/admin/submissions/export.csv?examId=`
+- `GET /api/admin/submissions/:attemptId`
+- `GET /api/admin/submissions/:attemptId/answer-sheet` (inline view; `?download=1` for attachment)
+- `PATCH /api/admin/submissions/:attemptId/marks` `{ questionId, marks, comment? }`
+- `GET /api/admin/audit-logs?limit=`

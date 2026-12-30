@@ -13,9 +13,11 @@ if (!connectionString) {
 const pool = new Pool({ connectionString, ssl: { rejectUnauthorized: false } });
 
 async function main() {
-  const sql = fs.readFileSync(path.resolve("db/schema.sql"), "utf8");
-  await pool.query(sql);
-  console.log("Migration completed successfully.");
+  const sql1 = fs.readFileSync(path.resolve("db/schema.sql"), "utf8");
+  await pool.query(sql1);
+  const sql2 = fs.readFileSync(path.resolve("db/migrate-v2.sql"), "utf8");
+  await pool.query(sql2);
+  console.log("Migration (v1 + v2) completed successfully.");
 }
 
 main()

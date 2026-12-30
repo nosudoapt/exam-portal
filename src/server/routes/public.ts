@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { query } from "../db.js";
-import type { PublicExam } from "../../types/api-contract.js";
+import type { PublicExam, RegistrationField } from "../../types/api-contract.js";
 
 export const publicRouter = Router();
 
@@ -28,12 +28,20 @@ publicRouter.get("/public/exam", async (req, res) => {
           title: string;
           description: string;
           instructions: string;
+          header_lines: string[];
+          registration_fields: RegistrationField[];
+          require_answer_sheet: boolean;
+          answer_sheet_grace_minutes: number;
+          answer_sheet_max_bytes: number;
+          answer_sheet_accept: string[];
           duration_minutes: number;
           opens_at: Date | null;
           closes_at: Date | null;
           published: boolean;
         }>(
-          `SELECT id, title, description, instructions, duration_minutes, opens_at, closes_at, published
+          `SELECT id, title, description, instructions, header_lines, registration_fields,
+                  require_answer_sheet, answer_sheet_grace_minutes, answer_sheet_max_bytes, answer_sheet_accept,
+                  duration_minutes, opens_at, closes_at, published
            FROM exams WHERE id = $1 AND published = true LIMIT 1`,
           [examId]
         )
@@ -42,13 +50,21 @@ publicRouter.get("/public/exam", async (req, res) => {
           title: string;
           description: string;
           instructions: string;
+          header_lines: string[];
+          registration_fields: RegistrationField[];
+          require_answer_sheet: boolean;
+          answer_sheet_grace_minutes: number;
+          answer_sheet_max_bytes: number;
+          answer_sheet_accept: string[];
           duration_minutes: number;
           opens_at: Date | null;
           closes_at: Date | null;
           published: boolean;
         }>(
-          `SELECT id, title, description, instructions, duration_minutes, opens_at, closes_at, published
-           FROM exams WHERE published = true ORDER BY created_at DESC LIMIT 1`
+          `SELECT id, title, description, instructions, header_lines, registration_fields,
+                  require_answer_sheet, answer_sheet_grace_minutes, answer_sheet_max_bytes, answer_sheet_accept,
+                  duration_minutes, opens_at, closes_at, published
+           FROM exams WHERE published = true ORDER BY updated_at DESC, created_at DESC LIMIT 1`
         );
 
     if (examRes.rowCount === 0) {
@@ -58,7 +74,8 @@ publicRouter.get("/public/exam", async (req, res) => {
 
     const exam = examRes.rows[0];
     const statsRes = await query<{ question_count: string; total_marks: string }>(
-      `SELECT COUNT(*)::text AS question_count, COALESCE(SUM(marks), 0)::text AS total_marks
+      `SELECT COUNT(*) FILTER (WHERE type <> 'file_upload')::text AS question_count,
+              COALESCE(SUM(marks) FILTER (WHERE type <> 'file_upload'), 0)::text AS total_marks
        FROM questions WHERE exam_id = $1`,
       [exam.id]
     );
@@ -79,6 +96,14 @@ publicRouter.get("/public/exam", async (req, res) => {
       questionCount: Number(statsRes.rows[0]?.question_count ?? 0),
       totalMarks: Number(statsRes.rows[0]?.total_marks ?? 0),
       instructions: exam.instructions,
+      headerLines: Array.isArray(exam.header_lines) ? exam.header_lines : [],
+      registrationFields: Array.isArray(exam.registration_fields) ? exam.registration_fields : [],
+      requireAnswerSheet: Boolean(exam.require_answer_sheet),
+      answerSheetGraceMinutes: Number(exam.answer_sheet_grace_minutes ?? 10),
+      answerSheetMaxBytes: Number(exam.answer_sheet_max_bytes ?? 10485760),
+      answerSheetAccept: Array.isArray(exam.answer_sheet_accept)
+        ? exam.answer_sheet_accept
+        : ["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic"],
       opensAt: opensAt ? opensAt.toISOString() : null,
       closesAt: closesAt ? closesAt.toISOString() : null,
       registrationOpen,

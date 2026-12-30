@@ -1,4 +1,6 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
+import { Readable } from "node:stream";
+import { get } from "@vercel/blob";
 import { query, withTransaction } from "../db.js";
 import {
   ADMIN_COOKIE,
@@ -15,8 +17,10 @@ import {
   writeAuditLog,
 } from "../security.js";
 import {
+  computeSectionTotals,
   csvEscape,
   finalizeOverdueAttempts,
+  isManualMarkedType,
   isObjectiveType,
   normalizeOptions,
   parseCsv,
@@ -26,14 +30,17 @@ import type {
   AdminQuestion,
   AnswerValue,
   AttemptEventType,
+  QuestionAlternative,
   QuestionOption,
+  QuestionPart,
   QuestionType,
+  RegistrationField,
 } from "../../types/api-contract.js";
 
 export const adminRouter = Router();
 
-const ADMIN_SESSION_TTL = 60 * 60 * 24 * 3; // 3 days
-const MAX_UPLOAD_BYTES = 300 * 1024; // 300 KB
+const ADMIN_SESSION_TTL = 60 * 60 * 24 * 3;
+const MAX_UPLOAD_BYTES = 300 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -92,6 +99,14 @@ function mapExamRow(r: Record<string, unknown>): AdminExam {
     title: String(r.title),
     description: String(r.description ?? ""),
     instructions: String(r.instructions ?? ""),
+    headerLines: Array.isArray(r.header_lines) ? (r.header_lines as string[]) : [],
+    registrationFields: Array.isArray(r.registration_fields) ? (r.registration_fields as RegistrationField[]) : [],
+    requireAnswerSheet: Boolean(r.require_answer_sheet),
+    answerSheetGraceMinutes: Number(r.answer_sheet_grace_minutes ?? 10),
+    answerSheetMaxBytes: Number(r.answer_sheet_max_bytes ?? 10485760),
+    answerSheetAccept: Array.isArray(r.answer_sheet_accept)
+      ? (r.answer_sheet_accept as string[])
+      : ["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic"],
     durationMinutes: Number(r.duration_minutes),
     opensAt: r.opens_at ? new Date(String(r.opens_at)).toISOString() : null,
     closesAt: r.closes_at ? new Date(String(r.closes_at)).toISOString() : null,
@@ -109,16 +124,21 @@ function mapExamRow(r: Record<string, unknown>): AdminExam {
 
 function mapQuestionRow(r: Record<string, unknown>): AdminQuestion {
   const opts = Array.isArray(r.options) ? (r.options as QuestionOption[]) : [];
+  const parts = Array.isArray(r.parts) ? (r.parts as QuestionPart[]) : [];
+  const alts = Array.isArray(r.alternatives) ? (r.alternatives as QuestionAlternative[]) : [];
   return {
     id: String(r.id),
     examId: String(r.exam_id),
     sectionId: r.section_id ? String(r.section_id) : null,
     position: Number(r.position),
+    number: r.number !== null && r.number !== undefined ? Number(r.number) : null,
     type: r.type as QuestionType,
     prompt: String(r.prompt),
     helpText: r.help_text ? String(r.help_text) : null,
     imageUrl: r.image_url ? String(r.image_url) : null,
     options: opts.length > 0 ? opts : undefined,
+    parts: parts.length > 0 ? parts : undefined,
+    alternatives: alts.length > 0 ? alts : undefined,
     correctAnswer: (r.correct_answer as string | string[] | null) ?? null,
     marks: Number(r.marks),
     required: Boolean(r.required),
@@ -296,14 +316,15 @@ adminRouter.get("/admin/candidates", requireAdmin, async (req: AuthedAdminReques
     }
     if (q) {
       params.push(`%${q}%`);
-      where.push(`(ar.name ILIKE $${params.length} OR ar.email ILIKE $${params.length} OR ar.phone ILIKE $${params.length})`);
+      where.push(`(ar.name ILIKE $${params.length} OR ar.email ILIKE $${params.length} OR ar.phone ILIKE $${params.length} OR ar.extra::text ILIKE $${params.length})`);
     }
 
     const sql = `
-      SELECT ar.id, ar.exam_id, ar.name, ar.email, ar.phone, ar.status, ar.rejection_reason, ar.created_at,
+      SELECT ar.id, ar.exam_id, ar.name, ar.email, ar.phone, ar.extra, ar.status, ar.rejection_reason, ar.created_at,
              e.title AS exam_title,
              (al.id IS NOT NULL) AS allowlisted,
-             a.id AS attempt_id, a.started_at, a.deadline_at, a.submitted_at, a.auto_submitted, a.score, a.total_marks
+             a.id AS attempt_id, a.started_at, a.deadline_at, a.upload_deadline_at, a.submitted_at, a.auto_submitted,
+             a.answer_sheet_missing, a.score, a.total_marks
       FROM access_requests ar
       JOIN exams e ON e.id = ar.exam_id
       LEFT JOIN allowlist_entries al ON al.email = ar.email
@@ -321,6 +342,7 @@ adminRouter.get("/admin/candidates", requireAdmin, async (req: AuthedAdminReques
       name: r.name,
       email: r.email,
       phone: r.phone,
+      extra: r.extra && typeof r.extra === "object" ? r.extra : {},
       accessCode: null,
       status: r.status,
       rejectionReason: r.rejection_reason,
@@ -331,8 +353,10 @@ adminRouter.get("/admin/candidates", requireAdmin, async (req: AuthedAdminReques
             id: r.attempt_id,
             startedAt: new Date(r.started_at).toISOString(),
             deadlineAt: new Date(r.deadline_at).toISOString(),
+            uploadDeadlineAt: new Date(r.upload_deadline_at ?? r.deadline_at).toISOString(),
             submittedAt: r.submitted_at ? new Date(r.submitted_at).toISOString() : null,
             autoSubmitted: Boolean(r.auto_submitted),
+            answerSheetMissing: Boolean(r.answer_sheet_missing),
             score: r.submitted_at ? Number(r.score) : null,
             totalMarks: Number(r.total_marks),
           }
@@ -366,7 +390,7 @@ adminRouter.post("/admin/candidates/decision", requireAdmin, async (req: AuthedA
            decided_at = now(),
            updated_at = now()
        WHERE id = ANY($4::uuid[]) AND status IN ('pending', 'approved', 'rejected')
-       RETURNING id, exam_id, name, email, phone, status, rejection_reason, created_at`,
+       RETURNING id, exam_id, name, email, phone, extra, status, rejection_reason, created_at`,
       [nextStatus, reason, req.admin!.id, ids]
     );
 
@@ -387,6 +411,7 @@ adminRouter.post("/admin/candidates/decision", requireAdmin, async (req: AuthedA
         name: r.name,
         email: r.email,
         phone: r.phone,
+        extra: r.extra && typeof r.extra === "object" ? r.extra : {},
         accessCode: null,
         status: r.status,
         rejectionReason: r.rejection_reason,
@@ -433,7 +458,6 @@ adminRouter.post("/admin/allowlist", requireAdmin, async (req: AuthedAdminReques
     let note: string | null = null;
 
     if (typeof req.body === "string") {
-      // Raw CSV or newline text
       for (const row of parseCsv(req.body)) {
         for (const cell of row) {
           const trimmed = cell.trim();
@@ -547,12 +571,12 @@ adminRouter.get("/admin/exams", requireAdmin, async (_req: AuthedAdminRequest, r
   try {
     const rows = await query(
       `SELECT e.*,
-              COUNT(q.id)::int AS question_count,
-              COALESCE(SUM(q.marks), 0) AS total_marks
+              COUNT(q.id) FILTER (WHERE q.type <> 'file_upload')::int AS question_count,
+              COALESCE(SUM(q.marks) FILTER (WHERE q.type <> 'file_upload'), 0) AS total_marks
        FROM exams e
        LEFT JOIN questions q ON q.exam_id = e.id
        GROUP BY e.id
-       ORDER BY e.created_at DESC`
+       ORDER BY e.published DESC, e.created_at DESC`
     );
     res.json({ exams: rows.rows.map(mapExamRow) });
   } catch (err) {
@@ -572,15 +596,27 @@ adminRouter.post("/admin/exams", requireAdmin, async (req: AuthedAdminRequest, r
 
     const ins = await query(
       `INSERT INTO exams (
-         title, description, instructions, duration_minutes, opens_at, closes_at,
+         title, description, instructions, header_lines, registration_fields,
+         require_answer_sheet, answer_sheet_grace_minutes, answer_sheet_max_bytes, answer_sheet_accept,
+         duration_minutes, opens_at, closes_at,
          published, show_score, shuffle_questions, require_allowlist, auto_approve
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16, $17)
        RETURNING *`,
       [
         title,
         typeof req.body?.description === "string" ? req.body.description : "",
         typeof req.body?.instructions === "string" ? req.body.instructions : "",
+        JSON.stringify(Array.isArray(req.body?.headerLines) ? req.body.headerLines : []),
+        JSON.stringify(Array.isArray(req.body?.registrationFields) ? req.body.registrationFields : []),
+        Boolean(req.body?.requireAnswerSheet ?? false),
+        Number.isFinite(Number(req.body?.answerSheetGraceMinutes)) ? Math.max(0, Number(req.body.answerSheetGraceMinutes)) : 10,
+        Number.isFinite(Number(req.body?.answerSheetMaxBytes)) ? Math.max(1024, Number(req.body.answerSheetMaxBytes)) : 10485760,
+        JSON.stringify(
+          Array.isArray(req.body?.answerSheetAccept) && req.body.answerSheetAccept.length > 0
+            ? req.body.answerSheetAccept
+            : ["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic"]
+        ),
         Math.round(durationMinutes),
         req.body?.opensAt ? new Date(req.body.opensAt) : null,
         req.body?.closesAt ? new Date(req.body.closesAt) : null,
@@ -616,8 +652,8 @@ adminRouter.get("/admin/exams/:id", requireAdmin, async (req: AuthedAdminRequest
     }
     const rows = await query(
       `SELECT e.*,
-              COUNT(q.id)::int AS question_count,
-              COALESCE(SUM(q.marks), 0) AS total_marks
+              COUNT(q.id) FILTER (WHERE q.type <> 'file_upload')::int AS question_count,
+              COALESCE(SUM(q.marks) FILTER (WHERE q.type <> 'file_upload'), 0) AS total_marks
        FROM exams e
        LEFT JOIN questions q ON q.exam_id = e.id
        WHERE e.id = $1
@@ -641,11 +677,21 @@ adminRouter.patch("/admin/exams/:id", requireAdmin, async (req: AuthedAdminReque
       res.status(404).json({ error: "not_found" });
       return;
     }
-    const fields: Array<[string, unknown]> = [];
+    const fields: Array<[string, unknown, string?]> = [];
     const b = req.body ?? {};
     if (typeof b.title === "string" && b.title.trim()) fields.push(["title", b.title.trim()]);
     if (typeof b.description === "string") fields.push(["description", b.description]);
     if (typeof b.instructions === "string") fields.push(["instructions", b.instructions]);
+    if (Array.isArray(b.headerLines)) fields.push(["header_lines", JSON.stringify(b.headerLines), "::jsonb"]);
+    if (Array.isArray(b.registrationFields)) fields.push(["registration_fields", JSON.stringify(b.registrationFields), "::jsonb"]);
+    if (typeof b.requireAnswerSheet === "boolean") fields.push(["require_answer_sheet", b.requireAnswerSheet]);
+    if (typeof b.answerSheetGraceMinutes === "number" && b.answerSheetGraceMinutes >= 0) {
+      fields.push(["answer_sheet_grace_minutes", Math.round(b.answerSheetGraceMinutes)]);
+    }
+    if (typeof b.answerSheetMaxBytes === "number" && b.answerSheetMaxBytes >= 1024) {
+      fields.push(["answer_sheet_max_bytes", Math.round(b.answerSheetMaxBytes)]);
+    }
+    if (Array.isArray(b.answerSheetAccept)) fields.push(["answer_sheet_accept", JSON.stringify(b.answerSheetAccept), "::jsonb"]);
     if (typeof b.durationMinutes === "number" && b.durationMinutes >= 1) {
       fields.push(["duration_minutes", Math.round(b.durationMinutes)]);
     }
@@ -662,7 +708,7 @@ adminRouter.patch("/admin/exams/:id", requireAdmin, async (req: AuthedAdminReque
       return;
     }
 
-    const sets = fields.map(([col], idx) => `${col} = $${idx + 1}`);
+    const sets = fields.map(([col, , cast], idx) => `${col} = $${idx + 1}${cast ?? ""}`);
     const values = fields.map(([, v]) => v);
     values.push(req.params.id);
 
@@ -675,7 +721,9 @@ adminRouter.patch("/admin/exams/:id", requireAdmin, async (req: AuthedAdminReque
       return;
     }
     const stats = await query<{ question_count: string; total_marks: string }>(
-      `SELECT COUNT(*)::text AS question_count, COALESCE(SUM(marks), 0)::text AS total_marks FROM questions WHERE exam_id = $1`,
+      `SELECT COUNT(*) FILTER (WHERE type <> 'file_upload')::text AS question_count,
+              COALESCE(SUM(marks) FILTER (WHERE type <> 'file_upload'), 0)::text AS total_marks
+       FROM questions WHERE exam_id = $1`,
       [req.params.id]
     );
 
@@ -734,7 +782,7 @@ adminRouter.get("/admin/exams/:id/sections", requireAdmin, async (req: AuthedAdm
       return;
     }
     const rows = await query(
-      `SELECT id, exam_id, title, description, position FROM exam_sections WHERE exam_id = $1 ORDER BY position ASC, created_at ASC`,
+      `SELECT id, exam_id, title, description, banner, position FROM exam_sections WHERE exam_id = $1 ORDER BY position ASC, created_at ASC`,
       [req.params.id]
     );
     res.json({
@@ -743,6 +791,7 @@ adminRouter.get("/admin/exams/:id/sections", requireAdmin, async (req: AuthedAdm
         examId: r.exam_id,
         title: r.title,
         description: r.description,
+        banner: r.banner ?? null,
         position: r.position,
       })),
     });
@@ -769,13 +818,19 @@ adminRouter.post("/admin/exams/:id/sections", requireAdmin, async (req: AuthedAd
     );
     const position = typeof req.body?.position === "number" ? req.body.position : (posRes.rows[0]?.max_pos ?? 0) + 1;
     const ins = await query(
-      `INSERT INTO exam_sections (exam_id, title, description, position)
-       VALUES ($1, $2, $3, $4) RETURNING id, exam_id, title, description, position`,
-      [req.params.id, title, typeof req.body?.description === "string" ? req.body.description : null, position]
+      `INSERT INTO exam_sections (exam_id, title, description, banner, position)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id, exam_id, title, description, banner, position`,
+      [
+        req.params.id,
+        title,
+        typeof req.body?.description === "string" ? req.body.description : null,
+        typeof req.body?.banner === "string" ? req.body.banner : null,
+        position,
+      ]
     );
     const r = ins.rows[0];
     res.status(201).json({
-      section: { id: r.id, examId: r.exam_id, title: r.title, description: r.description, position: r.position },
+      section: { id: r.id, examId: r.exam_id, title: r.title, description: r.description, banner: r.banner ?? null, position: r.position },
     });
   } catch (err) {
     console.error("POST /admin/exams/:id/sections error", err);
@@ -793,13 +848,16 @@ adminRouter.patch("/admin/sections/:id", requireAdmin, async (req: AuthedAdminRe
       `UPDATE exam_sections
        SET title = COALESCE($1, title),
            description = CASE WHEN $2::boolean THEN $3 ELSE description END,
-           position = COALESCE($4, position)
-       WHERE id = $5
-       RETURNING id, exam_id, title, description, position`,
+           banner = CASE WHEN $4::boolean THEN $5 ELSE banner END,
+           position = COALESCE($6, position)
+       WHERE id = $7
+       RETURNING id, exam_id, title, description, banner, position`,
       [
         typeof req.body?.title === "string" && req.body.title.trim() ? req.body.title.trim() : null,
         req.body?.description !== undefined,
         typeof req.body?.description === "string" ? req.body.description : null,
+        req.body?.banner !== undefined,
+        typeof req.body?.banner === "string" ? req.body.banner : null,
         typeof req.body?.position === "number" ? req.body.position : null,
         req.params.id,
       ]
@@ -810,7 +868,7 @@ adminRouter.patch("/admin/sections/:id", requireAdmin, async (req: AuthedAdminRe
     }
     const r = upd.rows[0];
     res.json({
-      section: { id: r.id, examId: r.exam_id, title: r.title, description: r.description, position: r.position },
+      section: { id: r.id, examId: r.exam_id, title: r.title, description: r.description, banner: r.banner ?? null, position: r.position },
     });
   } catch (err) {
     console.error("PATCH /admin/sections/:id error", err);
@@ -836,7 +894,7 @@ adminRouter.delete("/admin/sections/:id", requireAdmin, async (req: AuthedAdminR
   }
 });
 
-// ---------- Questions CRUD + Reorder + Duplicate + CSV Import ----------
+// ---------- Questions CRUD ----------
 
 const VALID_TYPES = new Set<QuestionType>([
   "multiple_choice",
@@ -845,6 +903,8 @@ const VALID_TYPES = new Set<QuestionType>([
   "true_false",
   "short_answer",
   "paragraph",
+  "written",
+  "file_upload",
 ]);
 
 adminRouter.get("/admin/exams/:id/questions", requireAdmin, async (req: AuthedAdminRequest, res: Response) => {
@@ -887,18 +947,21 @@ adminRouter.post("/admin/exams/:id/questions", requireAdmin, async (req: AuthedA
     const sectionId = typeof req.body?.sectionId === "string" && isUuid(req.body.sectionId) ? req.body.sectionId : null;
 
     const ins = await query(
-      `INSERT INTO questions (exam_id, section_id, position, type, prompt, help_text, image_url, options, correct_answer, marks, required)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11)
+      `INSERT INTO questions (exam_id, section_id, position, number, type, prompt, help_text, image_url, options, parts, alternatives, correct_answer, marks, required)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13, $14)
        RETURNING *`,
       [
         req.params.id,
         sectionId,
         position,
+        typeof req.body?.number === "number" ? req.body.number : null,
         type,
         prompt,
         typeof req.body?.helpText === "string" ? req.body.helpText : null,
         typeof req.body?.imageUrl === "string" ? req.body.imageUrl : null,
         JSON.stringify(options),
+        Array.isArray(req.body?.parts) ? JSON.stringify(req.body.parts) : null,
+        Array.isArray(req.body?.alternatives) ? JSON.stringify(req.body.alternatives) : null,
         JSON.stringify(req.body?.correctAnswer ?? null),
         marks,
         Boolean(req.body?.required ?? true),
@@ -932,25 +995,31 @@ adminRouter.patch("/admin/questions/:id", requireAdmin, async (req: AuthedAdminR
       `UPDATE questions
        SET section_id = $1,
            position = $2,
-           type = $3,
-           prompt = $4,
-           help_text = $5,
-           image_url = $6,
-           options = $7::jsonb,
-           correct_answer = $8::jsonb,
-           marks = $9,
-           required = $10,
+           number = $3,
+           type = $4,
+           prompt = $5,
+           help_text = $6,
+           image_url = $7,
+           options = $8::jsonb,
+           parts = $9::jsonb,
+           alternatives = $10::jsonb,
+           correct_answer = $11::jsonb,
+           marks = $12,
+           required = $13,
            updated_at = now()
-       WHERE id = $11
+       WHERE id = $14
        RETURNING *`,
       [
         b.sectionId !== undefined ? (isUuid(String(b.sectionId)) ? b.sectionId : null) : existing.section_id,
         typeof b.position === "number" ? b.position : existing.position,
+        b.number !== undefined ? (typeof b.number === "number" ? b.number : null) : existing.number,
         nextType,
         typeof b.prompt === "string" && b.prompt.trim() ? b.prompt.trim() : existing.prompt,
         b.helpText !== undefined ? (b.helpText ? String(b.helpText) : null) : existing.help_text,
         b.imageUrl !== undefined ? (b.imageUrl ? String(b.imageUrl) : null) : existing.image_url,
         JSON.stringify(nextOptions),
+        b.parts !== undefined ? (Array.isArray(b.parts) ? JSON.stringify(b.parts) : null) : existing.parts ? JSON.stringify(existing.parts) : null,
+        b.alternatives !== undefined ? (Array.isArray(b.alternatives) ? JSON.stringify(b.alternatives) : null) : existing.alternatives ? JSON.stringify(existing.alternatives) : null,
         JSON.stringify(b.correctAnswer !== undefined ? b.correctAnswer : existing.correct_answer),
         typeof b.marks === "number" && b.marks >= 0 ? b.marks : existing.marks,
         typeof b.required === "boolean" ? b.required : existing.required,
@@ -1026,18 +1095,21 @@ adminRouter.post("/admin/questions/:id/duplicate", requireAdmin, async (req: Aut
       [q.exam_id]
     );
     const ins = await query(
-      `INSERT INTO questions (exam_id, section_id, position, type, prompt, help_text, image_url, options, correct_answer, marks, required)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11)
+      `INSERT INTO questions (exam_id, section_id, position, number, type, prompt, help_text, image_url, options, parts, alternatives, correct_answer, marks, required)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13, $14)
        RETURNING *`,
       [
         q.exam_id,
         q.section_id,
         (posRes.rows[0]?.max_pos ?? 0) + 1,
+        q.number,
         q.type,
         `${q.prompt} (Copy)`,
         q.help_text,
         q.image_url,
         JSON.stringify(q.options),
+        q.parts ? JSON.stringify(q.parts) : null,
+        q.alternatives ? JSON.stringify(q.alternatives) : null,
         JSON.stringify(q.correct_answer),
         q.marks,
         q.required,
@@ -1279,7 +1351,7 @@ adminRouter.post("/admin/uploads", requireAdmin, async (req: AuthedAdminRequest,
   }
 });
 
-// ---------- Submissions & Manual Marking & CSV Export ----------
+// ---------- Submissions, Answer Sheet Proxy, Manual Marking & CSV Export ----------
 
 adminRouter.get("/admin/submissions", requireAdmin, async (req: AuthedAdminRequest, res: Response) => {
   try {
@@ -1303,7 +1375,7 @@ adminRouter.get("/admin/submissions", requireAdmin, async (req: AuthedAdminReque
 
     if (q) {
       params.push(`%${q}%`);
-      where.push(`(ar.name ILIKE $${params.length} OR ar.email ILIKE $${params.length})`);
+      where.push(`(ar.name ILIKE $${params.length} OR ar.email ILIKE $${params.length} OR ar.extra::text ILIKE $${params.length})`);
     }
     if (minScore !== null && Number.isFinite(minScore)) {
       params.push(minScore);
@@ -1316,12 +1388,14 @@ adminRouter.get("/admin/submissions", requireAdmin, async (req: AuthedAdminReque
 
     const rows = await query(
       `SELECT a.id AS attempt_id, a.exam_id, e.title AS exam_title,
-              ar.id AS candidate_id, ar.name, ar.email, ar.phone,
-              a.started_at, a.submitted_at, a.auto_submitted, a.score, a.total_marks,
-              a.tab_switches, a.needs_manual_marking
+              ar.id AS candidate_id, ar.name, ar.email, ar.phone, ar.extra,
+              a.started_at, a.submitted_at, a.auto_submitted, a.answer_sheet_missing,
+              (aas.id IS NOT NULL) AS has_answer_sheet,
+              a.score, a.total_marks, a.tab_switches, a.needs_manual_marking
        FROM attempts a
        JOIN access_requests ar ON ar.id = a.candidate_id
        JOIN exams e ON e.id = a.exam_id
+       LEFT JOIN attempt_answer_sheets aas ON aas.attempt_id = a.id
        ${where.length ? "WHERE " + where.join(" AND ") : ""}
        ORDER BY COALESCE(a.submitted_at, a.started_at) DESC
        LIMIT 500`,
@@ -1338,10 +1412,13 @@ adminRouter.get("/admin/submissions", requireAdmin, async (req: AuthedAdminReque
           name: r.name,
           email: r.email,
           phone: r.phone,
+          extra: r.extra && typeof r.extra === "object" ? r.extra : {},
         },
         startedAt: new Date(r.started_at).toISOString(),
         submittedAt: r.submitted_at ? new Date(r.submitted_at).toISOString() : null,
         autoSubmitted: Boolean(r.auto_submitted),
+        answerSheetMissing: Boolean(r.answer_sheet_missing),
+        hasAnswerSheet: Boolean(r.has_answer_sheet),
         score: Number(r.score),
         totalMarks: Number(r.total_marks),
         tabSwitches: Number(r.tab_switches),
@@ -1360,8 +1437,8 @@ adminRouter.get("/admin/submissions/export.csv", requireAdmin, async (req: Authe
     const examId = typeof req.query.examId === "string" && isUuid(req.query.examId) ? req.query.examId : null;
     const rows = examId
       ? await query(
-          `SELECT a.id AS attempt_id, e.title AS exam_title, ar.name, ar.email, ar.phone,
-                  a.started_at, a.submitted_at, a.auto_submitted, a.score, a.total_marks,
+          `SELECT a.id AS attempt_id, a.exam_id, e.title AS exam_title, ar.name, ar.email, ar.phone, ar.extra,
+                  a.started_at, a.submitted_at, a.auto_submitted, a.answer_sheet_missing, a.score, a.total_marks,
                   a.tab_switches, a.needs_manual_marking
            FROM attempts a
            JOIN access_requests ar ON ar.id = a.candidate_id
@@ -1371,8 +1448,8 @@ adminRouter.get("/admin/submissions/export.csv", requireAdmin, async (req: Authe
           [examId]
         )
       : await query(
-          `SELECT a.id AS attempt_id, e.title AS exam_title, ar.name, ar.email, ar.phone,
-                  a.started_at, a.submitted_at, a.auto_submitted, a.score, a.total_marks,
+          `SELECT a.id AS attempt_id, a.exam_id, e.title AS exam_title, ar.name, ar.email, ar.phone, ar.extra,
+                  a.started_at, a.submitted_at, a.auto_submitted, a.answer_sheet_missing, a.score, a.total_marks,
                   a.tab_switches, a.needs_manual_marking
            FROM attempts a
            JOIN access_requests ar ON ar.id = a.candidate_id
@@ -1380,32 +1457,54 @@ adminRouter.get("/admin/submissions/export.csv", requireAdmin, async (req: Authe
            ORDER BY COALESCE(a.submitted_at, a.started_at) DESC`
         );
 
+    // Compute per-section subtotals for every exported attempt
+    const sectionTitlesSet = new Set<string>();
+    const attemptSections = new Map<string, Map<string, number>>();
+    for (const r of rows.rows) {
+      const totals = await computeSectionTotals(r.attempt_id, r.exam_id);
+      const m = new Map<string, number>();
+      for (const t of totals) {
+        sectionTitlesSet.add(t.title);
+        m.set(t.title, t.score);
+      }
+      attemptSections.set(r.attempt_id, m);
+    }
+    const sectionTitles = [...sectionTitlesSet];
+
     const header = [
       "attempt_id",
       "exam_title",
       "candidate_name",
+      "roll_number",
       "email",
       "phone",
       "started_at",
       "submitted_at",
       "auto_submitted",
+      "answer_sheet_missing",
+      ...sectionTitles.map((t) => `${t} Score`),
       "score",
       "total_marks",
       "tab_switches",
       "needs_manual_marking",
     ];
-    const lines = [header.join(",")];
+    const lines = [header.map(csvEscape).join(",")];
     for (const r of rows.rows) {
+      const extra = r.extra && typeof r.extra === "object" ? (r.extra as Record<string, string>) : {};
+      const secMap = attemptSections.get(r.attempt_id);
       lines.push(
         [
           r.attempt_id,
           r.exam_title,
           r.name,
+          extra.rollNumber ?? "",
           r.email,
           r.phone,
           new Date(r.started_at).toISOString(),
           r.submitted_at ? new Date(r.submitted_at).toISOString() : "",
           r.auto_submitted ? "true" : "false",
+          r.answer_sheet_missing ? "true" : "false",
+          ...sectionTitles.map((t) => (secMap?.has(t) ? secMap.get(t) : "")),
           Number(r.score),
           Number(r.total_marks),
           Number(r.tab_switches),
@@ -1425,6 +1524,57 @@ adminRouter.get("/admin/submissions/export.csv", requireAdmin, async (req: Authe
   }
 });
 
+adminRouter.get("/admin/submissions/:attemptId/answer-sheet", requireAdmin, async (req: AuthedAdminRequest, res: Response) => {
+  try {
+    if (!isUuid(req.params.attemptId)) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    const blobToken = process.env.BLOB_READ_WRITE_TOKEN;
+    if (!blobToken) {
+      res.status(500).json({ error: "internal_error", message: "Blob storage not configured." });
+      return;
+    }
+
+    const sheetRes = await query<{ blob_key: string; filename: string; content_type: string }>(
+      `SELECT blob_key, filename, content_type FROM attempt_answer_sheets WHERE attempt_id = $1 LIMIT 1`,
+      [req.params.attemptId]
+    );
+    if (sheetRes.rowCount === 0) {
+      res.status(404).json({ error: "not_found", message: "No answer sheet uploaded for this submission." });
+      return;
+    }
+
+    const sheet = sheetRes.rows[0];
+    const blobResult = await get(sheet.blob_key, { access: "private", token: blobToken });
+    if (!blobResult || blobResult.statusCode !== 200 || !blobResult.stream) {
+      res.status(404).json({ error: "not_found", message: "Answer sheet file missing from storage." });
+      return;
+    }
+
+    const download = req.query.download === "1" || req.query.download === "true";
+    const safeName = sheet.filename.replace(/["\r\n]/g, "_");
+    res.setHeader("Content-Type", sheet.content_type);
+    res.setHeader("Content-Disposition", `${download ? "attachment" : "inline"}; filename="${safeName}"`);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    // Allow same-origin framing on this admin proxy route so the review panel can embed PDF/image sheets
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'");
+
+    const nodeStream = Readable.fromWeb(blobResult.stream as unknown as import("node:stream/web").ReadableStream);
+    nodeStream.on("error", (err) => {
+      console.error("answer-sheet stream error", err);
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+    nodeStream.pipe(res);
+  } catch (err) {
+    console.error("GET /admin/submissions/:attemptId/answer-sheet error", err);
+    if (!res.headersSent) res.status(500).json({ error: "internal_error" });
+  }
+});
+
 adminRouter.get("/admin/submissions/:attemptId", requireAdmin, async (req: AuthedAdminRequest, res: Response) => {
   try {
     if (!isUuid(req.params.attemptId)) {
@@ -1434,9 +1584,9 @@ adminRouter.get("/admin/submissions/:attemptId", requireAdmin, async (req: Authe
     await finalizeOverdueAttempts();
     const attRes = await query(
       `SELECT a.id AS attempt_id, a.exam_id, e.title AS exam_title,
-              ar.id AS candidate_id, ar.name, ar.email, ar.phone,
-              a.started_at, a.submitted_at, a.auto_submitted, a.score, a.total_marks,
-              a.tab_switches, a.needs_manual_marking
+              ar.id AS candidate_id, ar.name, ar.email, ar.phone, ar.extra,
+              a.started_at, a.submitted_at, a.auto_submitted, a.answer_sheet_missing,
+              a.score, a.total_marks, a.tab_switches, a.needs_manual_marking
        FROM attempts a
        JOIN access_requests ar ON ar.id = a.candidate_id
        JOIN exams e ON e.id = a.exam_id
@@ -1449,15 +1599,15 @@ adminRouter.get("/admin/submissions/:attemptId", requireAdmin, async (req: Authe
     }
     const r = attRes.rows[0];
 
-    const [ansRes, evRes] = await Promise.all([
+    const [ansRes, evRes, sheetRes, sectionTotals] = await Promise.all([
       query(
-        `SELECT q.id AS question_id, q.section_id, q.position, q.type, q.prompt, q.image_url, q.options,
-                q.marks AS marks_possible, q.correct_answer,
+        `SELECT q.id AS question_id, q.section_id, q.position, q.number, q.type, q.prompt, q.image_url,
+                q.options, q.parts, q.alternatives, q.marks AS marks_possible, q.correct_answer,
                 aa.value AS candidate_value, COALESCE(aa.flagged, false) AS flagged,
                 aa.auto_marks, aa.manual_marks, aa.grader_comment
          FROM questions q
          LEFT JOIN attempt_answers aa ON aa.question_id = q.id AND aa.attempt_id = $1
-         WHERE q.exam_id = $2
+         WHERE q.exam_id = $2 AND q.type <> 'file_upload'
          ORDER BY q.position ASC, q.created_at ASC`,
         [r.attempt_id, r.exam_id]
       ),
@@ -1465,8 +1615,14 @@ adminRouter.get("/admin/submissions/:attemptId", requireAdmin, async (req: Authe
         `SELECT type, at FROM attempt_events WHERE attempt_id = $1 ORDER BY at ASC`,
         [r.attempt_id]
       ),
+      query<{ id: string; filename: string; content_type: string; size_bytes: number; uploaded_at: Date }>(
+        `SELECT id, filename, content_type, size_bytes, uploaded_at FROM attempt_answer_sheets WHERE attempt_id = $1 LIMIT 1`,
+        [r.attempt_id]
+      ),
+      computeSectionTotals(r.attempt_id, r.exam_id),
     ]);
 
+    const sheet = sheetRes.rows[0];
     res.json({
       attemptId: r.attempt_id,
       examId: r.exam_id,
@@ -1476,36 +1632,58 @@ adminRouter.get("/admin/submissions/:attemptId", requireAdmin, async (req: Authe
         name: r.name,
         email: r.email,
         phone: r.phone,
+        extra: r.extra && typeof r.extra === "object" ? r.extra : {},
       },
       startedAt: new Date(r.started_at).toISOString(),
       submittedAt: r.submitted_at ? new Date(r.submitted_at).toISOString() : null,
       autoSubmitted: Boolean(r.auto_submitted),
+      answerSheetMissing: Boolean(r.answer_sheet_missing),
+      hasAnswerSheet: Boolean(sheet),
+      answerSheet: sheet
+        ? {
+            id: sheet.id,
+            filename: sheet.filename,
+            contentType: sheet.content_type,
+            sizeBytes: Number(sheet.size_bytes),
+            uploadedAt: new Date(sheet.uploaded_at).toISOString(),
+            viewUrl: `/api/admin/submissions/${r.attempt_id}/answer-sheet`,
+            downloadUrl: `/api/admin/submissions/${r.attempt_id}/answer-sheet?download=1`,
+          }
+        : null,
+      sectionTotals,
       score: Number(r.score),
       totalMarks: Number(r.total_marks),
       tabSwitches: Number(r.tab_switches),
       needsManualMarking: Boolean(r.needs_manual_marking),
       answers: ansRes.rows.map((a) => {
-        const objective = isObjectiveType(a.type as QuestionType);
+        const manualType = isManualMarkedType(a.type as QuestionType);
         const autoMarks = a.auto_marks !== null && a.auto_marks !== undefined ? Number(a.auto_marks) : null;
         const manualMarks = a.manual_marks !== null && a.manual_marks !== undefined ? Number(a.manual_marks) : null;
         const finalMarks = manualMarks !== null ? manualMarks : autoMarks !== null ? autoMarks : 0;
         const opts = Array.isArray(a.options) ? (a.options as QuestionOption[]) : [];
+        const parts = Array.isArray(a.parts) ? (a.parts as QuestionPart[]) : [];
+        const alts = Array.isArray(a.alternatives) ? (a.alternatives as QuestionAlternative[]) : [];
+        const maxM = Number(a.marks_possible);
         return {
           questionId: a.question_id,
           sectionId: a.section_id,
           position: Number(a.position),
+          number: a.number !== null && a.number !== undefined ? Number(a.number) : null,
           type: a.type as QuestionType,
           prompt: a.prompt,
           imageUrl: a.image_url,
           options: opts.length > 0 ? opts : undefined,
-          marksPossible: Number(a.marks_possible),
+          parts: parts.length > 0 ? parts : undefined,
+          alternatives: alts.length > 0 ? alts : undefined,
+          marksPossible: maxM,
+          maxMarks: maxM,
           correctAnswer: a.correct_answer ?? null,
           candidateValue: (a.candidate_value as AnswerValue) ?? null,
           flagged: Boolean(a.flagged),
           autoMarks,
           manualMarks,
           finalMarks,
-          needsManualMarking: !objective && manualMarks === null,
+          needsManualMarking: manualType && manualMarks === null,
           graderComment: a.grader_comment ?? null,
         };
       }),
@@ -1540,13 +1718,13 @@ adminRouter.patch("/admin/submissions/:attemptId/marks", requireAdmin, async (re
       if (attRes.rowCount === 0) return null;
       const att = attRes.rows[0];
 
-      const qRes = await client.query<{ marks: string }>(
-        `SELECT marks FROM questions WHERE id = $1 AND exam_id = $2`,
+      const qRes = await client.query<{ marks: string; type: QuestionType }>(
+        `SELECT marks, type FROM questions WHERE id = $1 AND exam_id = $2`,
         [questionId, att.exam_id]
       );
       if (qRes.rowCount === 0) return "question_not_found" as const;
       const maxMarks = Number(qRes.rows[0].marks);
-      const clampedMarks = Math.min(marks, maxMarks);
+      const clampedMarks = Math.round(Math.min(marks, maxMarks) * 100) / 100;
 
       await client.query(
         `INSERT INTO attempt_answers (attempt_id, question_id, value, manual_marks, grader_comment, saved_at)
@@ -1556,7 +1734,6 @@ adminRouter.patch("/admin/submissions/:attemptId/marks", requireAdmin, async (re
         [att.id, questionId, clampedMarks, comment]
       );
 
-      // Recompute total score and needs_manual_marking
       const allQ = await client.query<{
         id: string;
         type: QuestionType;
@@ -1567,7 +1744,7 @@ adminRouter.patch("/admin/submissions/:attemptId/marks", requireAdmin, async (re
         `SELECT q.id, q.type, q.marks, aa.auto_marks, aa.manual_marks
          FROM questions q
          LEFT JOIN attempt_answers aa ON aa.question_id = q.id AND aa.attempt_id = $1
-         WHERE q.exam_id = $2`,
+         WHERE q.exam_id = $2 AND q.type <> 'file_upload'`,
         [att.id, att.exam_id]
       );
 
@@ -1575,22 +1752,27 @@ adminRouter.patch("/admin/submissions/:attemptId/marks", requireAdmin, async (re
       let totalMarks = 0;
       let needsManualMarking = false;
       for (const row of allQ.rows) {
-        totalMarks += Number(row.marks);
+        const qMax = Number(row.marks);
+        totalMarks += qMax;
         if (row.manual_marks !== null && row.manual_marks !== undefined) {
-          score += Number(row.manual_marks);
+          score += Math.min(Number(row.manual_marks), qMax);
         } else if (row.auto_marks !== null && row.auto_marks !== undefined) {
-          score += Number(row.auto_marks);
-        } else if (!isObjectiveType(row.type)) {
+          score += Math.min(Number(row.auto_marks), qMax);
+        } else if (isManualMarkedType(row.type)) {
           needsManualMarking = true;
         }
       }
+
+      score = Math.min(Math.round(score * 100) / 100, Math.round(totalMarks * 100) / 100);
+      totalMarks = Math.round(totalMarks * 100) / 100;
 
       await client.query(
         `UPDATE attempts SET score = $1, total_marks = $2, needs_manual_marking = $3 WHERE id = $4`,
         [score, totalMarks, needsManualMarking, att.id]
       );
 
-      return { clampedMarks, score, totalMarks, needsManualMarking };
+      const sectionTotals = await computeSectionTotals(att.id, att.exam_id, client);
+      return { clampedMarks, score, totalMarks, needsManualMarking, sectionTotals };
     });
 
     if (result === null || result === "question_not_found") {
@@ -1614,6 +1796,7 @@ adminRouter.patch("/admin/submissions/:attemptId/marks", requireAdmin, async (re
       attemptScore: result.score,
       totalMarks: result.totalMarks,
       needsManualMarking: result.needsManualMarking,
+      sectionTotals: result.sectionTotals,
     });
   } catch (err) {
     console.error("PATCH /admin/submissions/:attemptId/marks error", err);
