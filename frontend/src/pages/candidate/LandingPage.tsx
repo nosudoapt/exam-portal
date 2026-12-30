@@ -185,7 +185,7 @@ export function LandingPage() {
                 </p>
 
                 {exam.headerLines && exam.headerLines.length > 0 && (
-                  <div className="mt-4 flex flex-wrap gap-2">
+                  <div className="mt-4 hidden flex-wrap gap-2 lg:flex">
                     {exam.headerLines.map((line) => (
                       <span
                         key={line}

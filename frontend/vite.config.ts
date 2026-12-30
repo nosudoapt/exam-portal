@@ -25,6 +25,21 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (/node_modules\/(react|react-dom|scheduler|react-router|react-router-dom)\//.test(id)) {
+            return "vendor-react";
+          }
+          if (id.includes("/node_modules/@dnd-kit/")) return "vendor-dnd";
+          if (id.includes("/node_modules/pdfjs-dist/")) return "vendor-pdf";
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {

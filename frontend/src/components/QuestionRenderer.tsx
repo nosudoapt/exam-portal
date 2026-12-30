@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Flag, Maximize2, PenLine, X } from "lucide-react";
 import type { AnswerValue, Question, QuestionPart } from "@/lib/contract";
-import { cn } from "@/lib/utils";
+import { cn, isGenericQuestionHeading } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -87,7 +87,7 @@ export function QuestionRenderer({
   }
 
   return (
-    <article className="card-elevated rounded-2xl p-5 sm:p-8 transition-all break-words [overflow-wrap:anywhere]">
+    <article aria-label={`Question ${paperNum}`} className="card-elevated rounded-2xl p-5 sm:p-8 transition-all break-words [overflow-wrap:anywhere]">
       {/* Top metadata row */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-2 pb-4 border-b border-[#EFECE4] sm:gap-x-3">
         <div className="contents sm:flex sm:flex-1 sm:min-w-0 sm:flex-wrap sm:items-center sm:gap-2">
@@ -138,7 +138,7 @@ export function QuestionRenderer({
 
       {/* Prompt & Written Parts */}
       <div className="mt-5 space-y-4">
-        {question.prompt && (
+        {question.prompt && !(isWritten && isGenericQuestionHeading(question.prompt, paperNum)) && (
           <h2 className="text-[17px] sm:text-xl font-semibold leading-relaxed text-[#141726]">
             {question.prompt}
           </h2>

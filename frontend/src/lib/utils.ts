@@ -102,3 +102,22 @@ export function getStoredAccessCode(candidateId: string | null | undefined): str
     return null;
   }
 }
+
+/** True when a written question's prompt is only a generated placeholder such as "Question 17". */
+export function isGenericQuestionHeading(prompt: string | null | undefined, paperNum: number): boolean {
+  const text = (prompt || "").trim();
+  if (!text) return true;
+  const m = text.match(/^(?:question|q)\s*\.?\s*(\d+)\s*[.:)\-]?$/i);
+  return Boolean(m && Number(m![1]) === paperNum);
+}
+
+/** Remove instruction sentences that only repeat the exam header lines. */
+export function instructionsWithoutHeaderLines(instructions: string, headerLines?: string[] | null): string {
+  if (!instructions) return "";
+  if (!headerLines || headerLines.length === 0) return instructions;
+  const norm = (v: string) => v.trim().replace(/[.]+$/, "").replace(/\s+/g, " ").toLowerCase();
+  const headers = new Set(headerLines.map(norm));
+  const segments = instructions.split(/(?<=[.!?])\s+|\n+/);
+  const kept = segments.filter((seg) => !headers.has(norm(seg)));
+  return kept.length === segments.length ? instructions : kept.join(" ").trim();
+}

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Award,
@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import type {
+  AdminExam,
   SubmissionAnswerDetail,
   SubmissionDetail,
   SubmissionSummary,
@@ -24,6 +25,7 @@ import type {
 import {
   cn,
   formatDateTime,
+  isGenericQuestionHeading,
   formatFileSize,
   QUESTION_TYPE_LABELS,
 } from "@/lib/utils";
@@ -66,6 +68,11 @@ export function SubmissionsPage() {
   const [list, setList] = useState<SubmissionSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [exams, setExams] = useState<AdminExam[]>([]);
+  const [examId, setExamId] = useState("");
+  const [examsLoaded, setExamsLoaded] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
+  const requestSeq = useRef(0);
 
   const [detail, setDetail] = useState<SubmissionDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -74,18 +81,61 @@ export function SubmissionsPage() {
   const [savedAnswerIds, setSavedAnswerIds] = useState<Record<string, boolean>>({});
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
 
-  const fetchList = useCallback(async () => {
-    try {
-      const data = await api.getSubmissions();
-      setList(data);
-    } finally {
-      setLoading(false);
-    }
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [all, pub] = await Promise.all([
+          api.getAdminExams(),
+          api.getPublicExam().catch(() => null),
+        ]);
+        if (!active) return;
+        setExams(all);
+        const preferred =
+          (pub && all.find((e) => e.id === pub.id)) || all.find((e) => e.published) || all[0];
+        setExamId(preferred?.id || "");
+        if (!preferred) setLoading(false);
+      } catch {
+        if (active) {
+          setListError("Could not load the exams. Refresh the page to try again.");
+          setLoading(false);
+        }
+      } finally {
+        if (active) setExamsLoaded(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
+  const fetchList = useCallback(async () => {
+    if (!examId) return;
+    const seq = ++requestSeq.current;
+    try {
+      const data = await api.getSubmissions({ examId, status: "submitted" });
+      if (seq !== requestSeq.current) return;
+      setList(data.filter((s) => s.examId === examId && Boolean(s.submittedAt)));
+      setListError(null);
+    } catch {
+      if (seq === requestSeq.current) {
+        setList([]);
+        setListError("Could not load submissions for this exam. Try refreshing.");
+      }
+    } finally {
+      if (seq === requestSeq.current) setLoading(false);
+    }
+  }, [examId]);
+
   useEffect(() => {
+    if (!examId) return;
+    setLoading(true);
+    setList([]);
     void fetchList();
-  }, [fetchList]);
+  }, [examId, fetchList]);
+
+  const selectedExam = exams.find((e) => e.id === examId) || null;
+  const maxMarks = selectedExam?.totalMarks ?? list[0]?.totalMarks ?? 0;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -208,7 +258,12 @@ export function SubmissionsPage() {
     return Math.round((sum / list.length) * 10) / 10;
   }, [list]);
 
-  const sheetIsPdf = detail?.answerSheet?.contentType === "application/pdf";
+  const sheetIsPdf = Boolean(
+    detail?.answerSheet &&
+      (detail.answerSheet.contentType.split(";")[0].trim().toLowerCase() === "application/pdf" ||
+        (!detail.answerSheet.contentType.startsWith("image/") &&
+          detail.answerSheet.filename.toLowerCase().endsWith(".pdf")))
+  );
   const sheetIsImage = detail?.answerSheet?.contentType.startsWith("image/");
 
   return (
@@ -227,7 +282,7 @@ export function SubmissionsPage() {
           </Button>
           <Button size="sm" asChild={list.length > 0} disabled={list.length === 0}>
             {list.length > 0 ? (
-              <a href={api.getSubmissionsExportUrl()} download>
+              <a href={api.getSubmissionsExportUrl(examId)} download>
                 <Download className="h-3.5 w-3.5" />
                 Export CSV
               </a>
@@ -241,6 +296,30 @@ export function SubmissionsPage() {
         </div>
       </div>
 
+      {/* Exam filter */}
+      <div className="flex flex-col gap-1.5 sm:max-w-md">
+        <label htmlFor="submissions-exam" className="text-xs font-semibold text-[#4E5468]">
+          Exam
+        </label>
+        <select
+          id="submissions-exam"
+          value={examId}
+          disabled={!examsLoaded || exams.length === 0}
+          onChange={(e) => setExamId(e.target.value)}
+          className="min-h-10 w-full rounded-xl border border-[#D4D1C7] bg-white px-3 py-2 text-sm text-[#141726] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B52A8] disabled:opacity-60"
+        >
+          {exams.length === 0 && <option value="">{examsLoaded ? "No exams available" : "Loading exams..."}</option>}
+          {exams.map((e) => (
+            <option key={e.id} value={e.id}>
+              {e.title} ({e.totalMarks} marks){e.published ? ", published" : ""}
+            </option>
+          ))}
+        </select>
+        <p className="text-xs text-[#676D82]" aria-live="polite">
+          Showing submitted attempts only.
+        </p>
+      </div>
+
       {/* Summary metrics */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         <div className="card-elevated rounded-xl p-4">
@@ -251,8 +330,13 @@ export function SubmissionsPage() {
           <p className="text-xs font-medium text-[#676D82]">Average Score</p>
           <p className="mt-1 text-2xl font-bold text-[#1E2A5A] tabular-nums">
             {avgScore}
-            {list[0] ? ` / ${list[0].totalMarks}` : ""}
+            {selectedExam || list[0] ? ` / ${maxMarks}` : ""}
           </p>
+          {!loading && maxMarks > 0 && list.length > 0 && (
+            <p className="mt-0.5 text-xs text-[#676D82] tabular-nums">
+              {Math.round((avgScore / maxMarks) * 1000) / 10}% of the exam maximum
+            </p>
+          )}
         </div>
         <div className="card-elevated rounded-xl p-4 col-span-2 sm:col-span-1">
           <p className="text-xs font-medium text-[#676D82]">Pending Manual Grade</p>
@@ -273,6 +357,12 @@ export function SubmissionsPage() {
           aria-label="Search submissions"
         />
       </div>
+
+      {listError && (
+        <div role="alert" className="rounded-xl border border-[#F5C2C7] bg-[#FDF0F1] p-3.5 text-sm text-[#9C222D]">
+          {listError}
+        </div>
+      )}
 
       {/* Submissions table */}
       <div className="card-elevated rounded-2xl overflow-hidden">
@@ -635,7 +725,7 @@ export function SubmissionsPage() {
                                 <span className="text-[11px] font-semibold uppercase tracking-wider text-[#676D82]">
                                   Q{paperNum} · {QUESTION_TYPE_LABELS[ans.type] || ans.type}
                                 </span>
-                                {ans.prompt && (
+                                {ans.prompt && !(ans.type === "written" && isGenericQuestionHeading(ans.prompt, paperNum)) && (
                                   <p className="mt-0.5 text-sm font-semibold text-[#141726] leading-snug break-words [overflow-wrap:anywhere]">
                                     {ans.prompt}
                                   </p>

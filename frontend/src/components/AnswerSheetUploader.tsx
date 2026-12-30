@@ -56,6 +56,7 @@ export function AnswerSheetUploader({
   const [dragActive, setDragActive] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [phase, setPhase] = useState<"preparing" | "uploading" | "completing">("preparing");
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [failedFile, setFailedFile] = useState<File | null>(null);
@@ -105,7 +106,8 @@ export function AnswerSheetUploader({
 
     setUploading(true);
     setUploadingName(file.name);
-    setProgress(5);
+    setProgress(0);
+    setPhase("preparing");
 
     try {
       const presigned = await api.requestAnswerSheetUploadUrl({
@@ -114,14 +116,29 @@ export function AnswerSheetUploader({
         sizeBytes: file.size,
       });
 
-      await uploadFileWithProgress(
-        presigned.uploadUrl,
-        file,
-        presigned.headers,
-        (pct) => setProgress(pct)
-      );
+      let highest = 0;
+      let transferActive = true;
+      setPhase("uploading");
+      try {
+        await uploadFileWithProgress(
+          presigned.uploadUrl,
+          file,
+          presigned.headers,
+          (pct) => {
+            if (!transferActive || !Number.isFinite(pct)) return;
+            // Reserve 100% for successful completion by the server.
+            const next = Math.max(highest, Math.min(99, Math.max(0, Math.round(pct))));
+            highest = next;
+            setProgress(next);
+          }
+        );
+      } finally {
+        transferActive = false;
+      }
 
+      setPhase("completing");
       const completed = await api.completeAnswerSheetUpload({ key: presigned.key, filename: file.name });
+      setProgress(100);
 
       if (localPreviewUrl) {
         URL.revokeObjectURL(localPreviewUrl);
@@ -250,29 +267,47 @@ export function AnswerSheetUploader({
 
       {/* Upload progress bar */}
       {uploading && (
-        <div
-          aria-live="polite"
-          className="mt-5 rounded-2xl border border-[#D4DCF3] bg-[#F7F9FE] p-4 sm:p-5"
-        >
+        <div className="mt-5 rounded-2xl border border-[#D4DCF3] bg-[#F7F9FE] p-4 sm:p-5">
           <div className="flex items-center justify-between gap-3 text-sm">
-            <span className="font-medium text-[#141726] break-words [overflow-wrap:anywhere]">
-              Uploading {uploadingName || "answer sheet"}...
+            <span role="status" className="font-medium text-[#141726] break-words [overflow-wrap:anywhere]">
+              {phase === "preparing"
+                ? `Preparing to upload ${uploadingName || "answer sheet"}...`
+                : phase === "completing"
+                ? `Saving ${uploadingName || "answer sheet"}...`
+                : `Uploading ${uploadingName || "answer sheet"}...`}
             </span>
-            <span className="font-mono font-semibold text-[#1E2A5A] tabular-nums shrink-0">
-              {progress}%
-            </span>
+            {phase === "uploading" && (
+              <span className="font-mono font-semibold text-[#1E2A5A] tabular-nums shrink-0">
+                {progress}%
+              </span>
+            )}
           </div>
           <div
             role="progressbar"
-            aria-valuenow={progress}
+            aria-label="Answer sheet upload"
+            aria-valuenow={phase === "uploading" ? progress : undefined}
             aria-valuemin={0}
             aria-valuemax={100}
-            className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[#DCE3F7]"
+            aria-valuetext={
+              phase === "preparing"
+                ? "Preparing upload"
+                : phase === "completing"
+                ? "File transferred, saving answer sheet"
+                : `${progress}% uploaded`
+            }
+            className="relative mt-3 h-2 w-full overflow-hidden rounded-full bg-[#DCE3F7]"
           >
-            <div
-              className="h-full rounded-full bg-[#1E2A5A] transition-all duration-150"
-              style={{ width: `${progress}%` }}
-            />
+            {phase === "uploading" ? (
+              <div
+                className="h-full rounded-full bg-[#1E2A5A] transition-[width] duration-150"
+                style={{ width: `${progress}%` }}
+              />
+            ) : (
+              <>
+                {phase === "completing" && <div className="absolute inset-0 rounded-full bg-[#1E2A5A]" />}
+                <div className={phase === "completing" ? "upload-indeterminate relative h-full w-1/3 rounded-full bg-[#8C9BD6]" : "upload-indeterminate h-full w-1/3 rounded-full bg-[#1E2A5A]"} />
+              </>
+            )}
           </div>
         </div>
       )}

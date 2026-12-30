@@ -14,8 +14,9 @@ import {
 import { api, ApiError } from "@/lib/api";
 import type { Candidate, PublicExam } from "@/lib/contract";
 import { BrandHeader } from "@/components/BrandHeader";
+import { instructionsWithoutHeaderLines } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/controls";
+import { Checkbox } from "@/components/ui/checkbox";
 
 export function InstructionsPage() {
   const navigate = useNavigate();
@@ -115,7 +116,11 @@ export function InstructionsPage() {
               </div>
             )}
 
-            <p className="mt-3 text-sm text-[#4E5468] leading-relaxed">{exam.instructions}</p>
+            {instructionsWithoutHeaderLines(exam.instructions, exam.headerLines) && (
+              <p className="mt-3 text-sm text-[#4E5468] leading-relaxed">
+                {instructionsWithoutHeaderLines(exam.instructions, exam.headerLines)}
+              </p>
+            )}
 
             {/* Key rules */}
             <div className="mt-6 grid gap-3 sm:grid-cols-2">

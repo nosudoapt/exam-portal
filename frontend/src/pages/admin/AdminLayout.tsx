@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   ClipboardCheck,
@@ -193,7 +193,9 @@ export function AdminLayout() {
         </header>
 
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8 max-w-7xl w-full mx-auto">
-          <Outlet />
+          <Suspense fallback={<div role="status" className="py-12 text-center text-sm text-[#4E5468]">Loading...</div>}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
 

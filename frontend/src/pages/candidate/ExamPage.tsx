@@ -767,7 +767,7 @@ export function ExamPage() {
       {/* Main Content + Desktop Sidebar Navigator */}
       <main className="mx-auto flex w-full max-w-6xl flex-1 gap-6 px-3 py-5 sm:px-6 sm:py-8 pb-24 sm:pb-10">
         {/* Left: Question Stage or Answer Sheet Upload Stage */}
-        <div className="flex-1 min-w-0 max-w-3xl">
+        <div className="flex flex-1 min-w-0 max-w-3xl flex-col gap-5 sm:gap-6 [&>*]:my-0">
           {submitError && (
             <div
               role="alert"

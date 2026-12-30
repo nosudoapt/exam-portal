@@ -217,3 +217,12 @@
     margin-top: 0;
   }
 }
+
+@keyframes upload-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+.upload-indeterminate {
+  animation: upload-indeterminate 1.2s ease-in-out infinite;
+}
