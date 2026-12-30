@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import http from "node:http";
-import { del, get } from "@vercel/blob";
+import { del, list } from "@vercel/blob";
 import { loadEnv } from "../src/server/env.js";
 loadEnv([".env.local", ".env"]);
 
@@ -263,9 +263,13 @@ async function run() {
     assert.equal(comp2.status, 200);
     assert.equal(comp2.data.sizeBytes, pdf2.length);
 
-    // Confirm old 6MB blob was deleted from private store
-    const oldCheck = await get(upUrl1.data.key, { access: "private", token: process.env.BLOB_READ_WRITE_TOKEN! }).catch(() => null);
-    assert.equal(oldCheck, null, "Old replaced blob should be deleted");
+    // Confirm old 6MB blob was deleted from private store (authoritative list check)
+    let remaining = (await list({ prefix: upUrl1.data.key, token: process.env.BLOB_READ_WRITE_TOKEN! })).blobs;
+    if (remaining.length > 0) {
+      await new Promise((r) => setTimeout(r, 1500));
+      remaining = (await list({ prefix: upUrl1.data.key, token: process.env.BLOB_READ_WRITE_TOKEN! })).blobs;
+    }
+    assert.equal(remaining.length, 0, "Old replaced blob should be deleted");
     pass("Answer Sheet Replacement", "replaced with 95 KB PDF and deleted old 6 MB blob");
 
     // 8. Submit -> Section A auto-scored to 12/70
