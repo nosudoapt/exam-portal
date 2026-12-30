@@ -7,6 +7,7 @@ import type {
   AdminUser,
   AllowlistAddResponse,
   AllowlistEntry,
+  AnswerSheet,
   AttemptEventRequest,
   Candidate,
   CandidateDecisionRequest,
@@ -30,17 +31,21 @@ import type {
   SubmitAttemptResponse,
   UpdateManualMarkResponse,
   UploadResponse,
+  UploadUrlRequest,
+  UploadUrlResponse,
 } from "./contract";
 
 export class ApiError extends Error {
   status: number;
   code: string;
+  field?: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, field?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.field = field;
   }
 }
 
@@ -77,7 +82,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const obj = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
     const code = String(obj.error || obj.code || `http_${res.status}`);
     const message = String(obj.message || obj.error || `Request failed (${res.status})`);
-    throw new ApiError(res.status, code, message);
+    const field = typeof obj.field === "string" ? obj.field : undefined;
+    throw new ApiError(res.status, code, message, field);
   }
 
   return data as T;
@@ -92,6 +98,43 @@ function buildQuery(params: Record<string, string | number | undefined | null>):
   }
   const str = sp.toString();
   return str ? `?${str}` : "";
+}
+
+export function uploadFileWithProgress(
+  uploadUrl: string,
+  file: File,
+  headers: Record<string, string> | undefined,
+  onProgress: (pct: number) => void
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", uploadUrl, true);
+    if (headers) {
+      for (const [k, v] of Object.entries(headers)) {
+        xhr.setRequestHeader(k, v);
+      }
+    }
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress(100);
+        resolve();
+      } else {
+        reject(new ApiError(xhr.status, "upload_failed", `Upload failed (${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => {
+      reject(new ApiError(0, "network_error", "Network error while uploading file. Please retry."));
+    };
+    xhr.onabort = () => {
+      reject(new ApiError(0, "upload_aborted", "Upload was cancelled."));
+    };
+    xhr.send(file);
+  });
 }
 
 export const api = {
@@ -127,6 +170,18 @@ export const api = {
 
   postAttemptEvent: (body: AttemptEventRequest) =>
     request<{ ok: boolean; tabSwitches?: number }>("/attempts/current/events", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  requestAnswerSheetUploadUrl: (body: UploadUrlRequest) =>
+    request<UploadUrlResponse>("/attempts/current/answer-sheet/upload-url", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  completeAnswerSheetUpload: (body: { key: string; filename?: string }) =>
+    request<AnswerSheet>("/attempts/current/answer-sheet/complete", {
       method: "POST",
       body: JSON.stringify(body),
     }),
@@ -295,7 +350,7 @@ export const api = {
       body: JSON.stringify({ csv }),
     }),
 
-  createSection: async (examId: string, body: { title: string; description?: string }) => {
+  createSection: async (examId: string, body: { title: string; description?: string; banner?: string }) => {
     const res = await request<{ section: ExamSection } | ExamSection>(
       `/admin/exams/${encodeURIComponent(examId)}/sections`,
       {
@@ -306,7 +361,10 @@ export const api = {
     return "section" in res ? res.section : res;
   },
 
-  updateSection: async (sectionId: string, body: { title?: string; description?: string }) => {
+  updateSection: async (
+    sectionId: string,
+    body: { title?: string; description?: string; banner?: string }
+  ) => {
     const res = await request<{ section: ExamSection } | ExamSection>(
       `/admin/sections/${encodeURIComponent(sectionId)}`,
       {

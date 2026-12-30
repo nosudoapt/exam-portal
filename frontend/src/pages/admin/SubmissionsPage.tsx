@@ -1,457 +1,681 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Award,
+  Check,
   CheckCircle2,
   Download,
+  ExternalLink,
   Eye,
+  FileText,
+  Maximize2,
+  RefreshCw,
+  Save,
   Search,
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import type { SubmissionDetail, SubmissionSummary } from "@/lib/contract";
-import { cn, formatDateTime, QUESTION_TYPE_LABELS } from "@/lib/utils";
+import type {
+  SubmissionAnswerDetail,
+  SubmissionDetail,
+  SubmissionSummary,
+} from "@/lib/contract";
+import {
+  cn,
+  formatDateTime,
+  formatFileSize,
+  QUESTION_TYPE_LABELS,
+} from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/controls";
-import {
   Dialog,
+  DialogContent,
   DialogDescription,
   DialogTitle,
-  SheetContent,
 } from "@/components/ui/dialog";
 
 export function SubmissionsPage() {
-  const [rows, setRows] = useState<SubmissionSummary[]>([]);
+  const [list, setList] = useState<SubmissionSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState("all");
   const [search, setSearch] = useState("");
-  const [minScore, setMinScore] = useState("");
-  const [maxScore, setMaxScore] = useState("");
 
   const [detail, setDetail] = useState<SubmissionDetail | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [markDrafts, setMarkDrafts] = useState<Record<string, { marks: string; comment: string }>>({});
-  const [savingQuestionId, setSavingQuestionId] = useState<string | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [gradeInputs, setGradeInputs] = useState<Record<string, string>>({});
+  const [savingAnswerId, setSavingAnswerId] = useState<string | null>(null);
+  const [savedAnswerIds, setSavedAnswerIds] = useState<Record<string, boolean>>({});
+  const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const fetchList = useCallback(async () => {
     try {
-      const data = await api.getSubmissions({
-        status: status === "all" ? undefined : status,
-        q: search.trim() || undefined,
-        minScore: minScore || undefined,
-        maxScore: maxScore || undefined,
-      });
-      setRows(data);
+      const data = await api.getSubmissions();
+      setList(data);
     } finally {
       setLoading(false);
     }
-  }, [status, search, minScore, maxScore]);
+  }, []);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    void fetchList();
+  }, [fetchList]);
 
-  async function openReview(attemptId: string) {
-    setLoadingDetail(true);
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((s) => {
+      const roll = (s.candidate.extra?.rollNumber || "").toLowerCase();
+      return (
+        s.candidate.name.toLowerCase().includes(q) ||
+        s.candidate.email.toLowerCase().includes(q) ||
+        roll.includes(q)
+      );
+    });
+  }, [list, search]);
+
+  async function openDetail(attemptId: string) {
+    setDetailLoading(true);
+    setSavedAnswerIds({});
     try {
       const d = await api.getSubmissionDetail(attemptId);
       setDetail(d);
-      const drafts: Record<string, { marks: string; comment: string }> = {};
-      for (const ans of d.answers) {
-        drafts[ans.questionId] = {
-          marks: ans.manualMarks !== null ? String(ans.manualMarks) : "",
-          comment: ans.graderComment || "",
-        };
+      const inputs: Record<string, string> = {};
+      for (const a of d.answers) {
+        inputs[a.questionId] =
+          a.manualMarks !== null && a.manualMarks !== undefined ? String(a.manualMarks) : "";
       }
-      setMarkDrafts(drafts);
+      setGradeInputs(inputs);
     } finally {
-      setLoadingDetail(false);
+      setDetailLoading(false);
     }
   }
 
-  async function saveManualMark(questionId: string, maxMarks: number) {
+  async function saveGrade(questionId: string, maxMarks: number) {
     if (!detail) return;
-    const draft = markDrafts[questionId];
-    const parsed = Math.max(0, Math.min(maxMarks, Number(draft?.marks || 0)));
-    setSavingQuestionId(questionId);
+    const raw = gradeInputs[questionId];
+    const parsed = Number(raw);
+    if (Number.isNaN(parsed) || parsed < 0 || parsed > maxMarks) return;
+    setSavingAnswerId(questionId);
     try {
       await api.updateSubmissionMarks(detail.attemptId, {
         questionId,
         marks: parsed,
-        comment: draft?.comment || undefined,
       });
       const refreshed = await api.getSubmissionDetail(detail.attemptId);
       setDetail(refreshed);
-      await load();
+      setSavedAnswerIds((prev) => ({ ...prev, [questionId]: true }));
+      window.setTimeout(() => {
+        setSavedAnswerIds((prev) => ({ ...prev, [questionId]: false }));
+      }, 2500);
+      await fetchList();
     } finally {
-      setSavingQuestionId(null);
+      setSavingAnswerId(null);
     }
   }
 
-  function renderOptionLabels(
-    val: string | string[] | null,
-    options?: { id: string; label: string }[]
-  ) {
-    if (val === null || val === undefined || val === "") {
-      return <span className="italic text-[#676D82]">No answer</span>;
+  // Live section subtotals computed from detail + live input values for immediate feedback
+  const liveTotals = useMemo(() => {
+    if (!detail) return { sections: [], grandEarned: 0, grandMax: 0 };
+
+    const answers = detail.answers.filter((a) => a.type !== "file_upload");
+    let grandEarned = 0;
+    let grandMax = 0;
+
+    const earnedFor = (ans: SubmissionAnswerDetail) => {
+      const maxM = ans.maxMarks ?? ans.marksPossible;
+      const isManual =
+        ans.type === "written" || ans.type === "paragraph" || ans.type === "short_answer";
+      if (isManual) {
+        const typed = gradeInputs[ans.questionId];
+        if (typed !== undefined && typed !== "" && !Number.isNaN(Number(typed))) {
+          return Math.min(maxM, Math.max(0, Number(typed)));
+        }
+        return ans.manualMarks ?? 0;
+      }
+      return ans.autoMarks ?? 0;
+    };
+
+    for (const ans of answers) {
+      grandMax += ans.maxMarks ?? ans.marksPossible;
+      grandEarned += earnedFor(ans);
     }
-    const map = new Map((options || []).map((o) => [o.id, o.label]));
+
+    const sectionOrder = detail.sectionTotals || [];
+    const sections = sectionOrder.map((st) => {
+      const matching = answers.filter((a) => a.sectionId === st.sectionId);
+      if (matching.length > 0) {
+        const score = matching.reduce((sum, a) => sum + earnedFor(a), 0);
+        return { ...st, score };
+      }
+      return st;
+    });
+
+    return { sections, grandEarned, grandMax };
+  }, [detail, gradeInputs]);
+
+  function renderAnswerText(ans: SubmissionAnswerDetail) {
+    if (ans.type === "written") {
+      return (
+        <span className="text-xs italic text-[#4E5468]">
+          Answered on uploaded written sheet
+        </span>
+      );
+    }
+    const val = ans.candidateValue;
+    if (val === null || val === "" || (Array.isArray(val) && val.length === 0)) {
+      return <span className="italic text-[#868B9E]">No response</span>;
+    }
     if (Array.isArray(val)) {
-      if (val.length === 0) return <span className="italic text-[#676D82]">No answer</span>;
-      return val.map((id) => map.get(id) || id).join(", ");
+      const labels = val.map((id) => ans.options?.find((o) => o.id === id)?.label || id);
+      return labels.join(", ");
     }
-    return map.get(val) || val;
+    if (ans.options && ans.options.length > 0) {
+      return ans.options.find((o) => o.id === val)?.label || val;
+    }
+    return val;
   }
+
+  const avgScore = useMemo(() => {
+    if (list.length === 0) return 0;
+    const sum = list.reduce((acc, s) => acc + s.score, 0);
+    return Math.round((sum / list.length) * 10) / 10;
+  }, [list]);
+
+  const sheetIsPdf = detail?.answerSheet?.contentType === "application/pdf";
+  const sheetIsImage = detail?.answerSheet?.contentType.startsWith("image/");
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-[#141726]">Submissions &amp; Grading</h1>
+          <h1 className="text-2xl font-bold text-[#141726]">Submissions & Grading</h1>
           <p className="mt-1 text-sm text-[#4E5468]">
-            Inspect candidate answers, review tab-switch activity, award manual marks, and export CSVs.
+            Inspect completed attempts, review uploaded answer sheets, and assign marks.
           </p>
         </div>
-        <Button variant="outline" size="sm" asChild>
-          <a href={api.getSubmissionsExportUrl()} download>
-            <Download className="h-4 w-4" />
-            Export CSV
-          </a>
-        </Button>
-      </div>
-
-      {/* Filters */}
-      <div className="card-subtle rounded-2xl p-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-12 items-end">
-        <div className="lg:col-span-4 relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#676D82]" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search candidate name or email..."
-            className="pl-9 h-10"
-          />
-        </div>
-        <div className="lg:col-span-3">
-          <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger className="h-10">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All attempts</SelectItem>
-              <SelectItem value="submitted">Submitted</SelectItem>
-              <SelectItem value="in_progress">In progress</SelectItem>
-              <SelectItem value="needs_marking">Needs manual marking</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="lg:col-span-2">
-          <Input
-            type="number"
-            min={0}
-            value={minScore}
-            onChange={(e) => setMinScore(e.target.value)}
-            placeholder="Min score"
-            className="h-10"
-          />
-        </div>
-        <div className="lg:col-span-2">
-          <Input
-            type="number"
-            min={0}
-            value={maxScore}
-            onChange={(e) => setMaxScore(e.target.value)}
-            placeholder="Max score"
-            className="h-10"
-          />
-        </div>
-        <div className="lg:col-span-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="w-full h-10"
-            onClick={() => {
-              setStatus("all");
-              setSearch("");
-              setMinScore("");
-              setMaxScore("");
-            }}
-          >
-            Reset
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => void fetchList()}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh
+          </Button>
+          <Button size="sm" asChild={list.length > 0} disabled={list.length === 0}>
+            {list.length > 0 ? (
+              <a href={api.getSubmissionsExportUrl()} download>
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </a>
+            ) : (
+              <span>
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </span>
+            )}
           </Button>
         </div>
       </div>
 
-      {/* Table */}
+      {/* Summary metrics */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        <div className="card-elevated rounded-xl p-4">
+          <p className="text-xs font-medium text-[#676D82]">Total Submissions</p>
+          <p className="mt-1 text-2xl font-bold text-[#141726] tabular-nums">{list.length}</p>
+        </div>
+        <div className="card-elevated rounded-xl p-4">
+          <p className="text-xs font-medium text-[#676D82]">Average Score</p>
+          <p className="mt-1 text-2xl font-bold text-[#1E2A5A] tabular-nums">
+            {avgScore}
+            {list[0] ? ` / ${list[0].totalMarks}` : ""}
+          </p>
+        </div>
+        <div className="card-elevated rounded-xl p-4 col-span-2 sm:col-span-1">
+          <p className="text-xs font-medium text-[#676D82]">Pending Manual Grade</p>
+          <p className="mt-1 text-2xl font-bold text-[#8A4D06] tabular-nums">
+            {list.filter((s) => s.needsManualMarking).length}
+          </p>
+        </div>
+      </div>
+
+      {/* Search */}
+      <div className="relative max-w-sm">
+        <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#868B9E]" />
+        <Input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search candidate name, roll no., email..."
+          className="pl-9 h-9 text-xs"
+          aria-label="Search submissions"
+        />
+      </div>
+
+      {/* Submissions table */}
       <div className="card-elevated rounded-2xl overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-sm text-[#676D82]">Loading submissions...</div>
-        ) : rows.length === 0 ? (
-          <div className="p-12 text-center text-sm text-[#676D82]">
-            No submissions match your filters.
+        ) : filtered.length === 0 ? (
+          <div className="p-10 text-center">
+            <Award className="h-8 w-8 text-[#B6B2A6] mx-auto" />
+            <p className="mt-3 text-sm font-semibold text-[#141726]">No submissions yet</p>
+            <p className="mt-1 text-xs text-[#676D82]">
+              Completed candidate attempts will appear here automatically.
+            </p>
           </div>
         ) : (
-          <div className="md:overflow-x-auto">
-            <table className="responsive-admin-table w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#EFECE4] bg-[#FAFAF7] text-xs font-semibold uppercase tracking-wider text-[#676D82]">
-                  <th className="py-3.5 pl-5 pr-3">Candidate</th>
-                  <th className="py-3.5 px-3">Submitted</th>
-                  <th className="py-3.5 px-3">Score</th>
-                  <th className="py-3.5 px-3">Tab Switches</th>
-                  <th className="py-3.5 px-3">Grading</th>
-                  <th className="py-3.5 pl-3 pr-5 text-right">Review</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EFECE4] text-sm">
-                {rows.map((row) => {
-                  const pct =
-                    row.totalMarks > 0 ? Math.round((row.score / row.totalMarks) * 100) : 0;
-                  const highTabs = row.tabSwitches >= 3;
-                  return (
-                    <tr key={row.attemptId} className="hover:bg-[#FAFAF7] transition-colors">
-                      <td data-label="Candidate" className="py-3.5 pl-5 pr-3">
-                        <p className="font-semibold text-[#141726] break-words [overflow-wrap:anywhere]">{row.candidate.name}</p>
-                        <p className="text-xs text-[#676D82] break-words [overflow-wrap:anywhere]">{row.candidate.email}</p>
+          <>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-[#EFECE4] bg-[#FAFAF7] text-xs font-semibold uppercase tracking-wider text-[#676D82]">
+                  <tr>
+                    <th className="px-5 py-3">Candidate</th>
+                    <th className="px-4 py-3">Roll No.</th>
+                    <th className="px-4 py-3">Submitted</th>
+                    <th className="px-4 py-3">Score</th>
+                    <th className="px-4 py-3">Tab Switches</th>
+                    <th className="px-5 py-3 text-right">Review</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFECE4]">
+                  {filtered.map((s) => (
+                    <tr key={s.attemptId} className="hover:bg-[#FAFAF7]/70 transition-colors">
+                      <td className="px-5 py-3.5">
+                        <p className="font-semibold text-[#141726]">{s.candidate.name}</p>
+                        <p className="text-xs text-[#676D82]">{s.candidate.email}</p>
                       </td>
-                      <td data-label="Submitted" className="py-3.5 px-3 whitespace-nowrap">
-                        {row.submittedAt ? (
-                          <div>
-                            <p className="text-xs font-medium text-[#141726] tabular-nums">
-                              {formatDateTime(row.submittedAt)}
-                            </p>
-                            {row.autoSubmitted && (
-                              <span className="mt-1 inline-flex rounded-md bg-[#FEF7EA] border border-[#F6D8A4] px-1.5 py-0.5 text-[10px] font-semibold text-[#8A4D06]">
-                                Auto-submitted
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="inline-flex rounded-full bg-[#EEF1FA] px-2.5 py-0.5 text-xs font-medium text-[#1E2A5A]">
-                            In progress
+                      <td className="px-4 py-3.5 font-mono text-xs font-medium text-[#141726]">
+                        {s.candidate.extra?.rollNumber || "N/A"}
+                      </td>
+                      <td className="px-4 py-3.5 text-xs text-[#4E5468] tabular-nums">
+                        {formatDateTime(s.submittedAt)}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <span className="font-semibold text-[#141726] tabular-nums">
+                          {s.score} / {s.totalMarks}
+                        </span>
+                        {s.needsManualMarking && (
+                          <span className="ml-2 inline-flex rounded-full bg-[#FEF7EA] border border-[#F6D8A4] px-2 py-0.5 text-[10px] font-medium text-[#8A4D06]">
+                            Needs grading
                           </span>
                         )}
                       </td>
-                      <td data-label="Score" className="py-3.5 px-3 whitespace-nowrap tabular-nums">
-                        <span className="font-semibold text-[#141726]">
-                          {row.score} / {row.totalMarks}
-                        </span>
-                        <span className="ml-2 rounded-md bg-[#F3F2EC] px-1.5 py-0.5 text-xs font-medium text-[#4E5468]">
-                          {pct}%
-                        </span>
-                      </td>
-                      <td data-label="Tab Switches" className="py-3.5 px-3 whitespace-nowrap">
+                      <td className="px-4 py-3.5">
                         <span
                           className={cn(
-                            "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums",
-                            highTabs
-                              ? "border-[#F5C2C7] bg-[#FDF0F1] text-[#9C222D]"
-                              : row.tabSwitches > 0
-                              ? "border-[#F6D8A4] bg-[#FEF7EA] text-[#8A4D06]"
-                              : "border-[#BCE5D3] bg-[#ECF8F3] text-[#0B6342]"
+                            "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums",
+                            s.tabSwitches > 0
+                              ? "bg-[#FEF7EA] text-[#8A4D06] border border-[#F6D8A4]"
+                              : "bg-[#ECF8F3] text-[#0B6342] border border-[#BCE5D3]"
                           )}
                         >
-                          {highTabs && <AlertTriangle className="h-3 w-3" />}
-                          {row.tabSwitches}
+                          {s.tabSwitches > 0 && <AlertTriangle className="h-3 w-3" />}
+                          {s.tabSwitches}
                         </span>
                       </td>
-                      <td data-label="Grading" className="py-3.5 px-3 whitespace-nowrap">
-                        {row.needsManualMarking ? (
-                          <span className="inline-flex items-center rounded-full border border-[#F6D8A4] bg-[#FEF7EA] px-2.5 py-0.5 text-xs font-medium text-[#8A4D06]">
-                            Manual review pending
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-[#BCE5D3] bg-[#ECF8F3] px-2.5 py-0.5 text-xs font-medium text-[#0B6342]">
-                            <CheckCircle2 className="h-3 w-3" />
-                            Graded
-                          </span>
-                        )}
-                      </td>
-                      <td data-label="Actions" className="py-3.5 pl-3 pr-5 text-right whitespace-nowrap">
+                      <td className="px-5 py-3.5 text-right">
                         <Button
-                          variant="outline"
                           size="sm"
-                          onClick={() => openReview(row.attemptId)}
+                          variant="outline"
+                          onClick={() => void openDetail(s.attemptId)}
                         >
                           <Eye className="h-3.5 w-3.5" />
                           Inspect
                         </Button>
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="divide-y divide-[#EFECE4] md:hidden">
+              {filtered.map((s) => (
+                <div key={s.attemptId} className="p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#141726] break-words [overflow-wrap:anywhere]">
+                        {s.candidate.name}
+                      </p>
+                      <p className="text-xs text-[#676D82] break-all">{s.candidate.email}</p>
+                      {s.candidate.extra?.rollNumber && (
+                        <p className="mt-1 text-xs text-[#4E5468]">
+                          Roll No.:{" "}
+                          <span className="font-mono font-semibold text-[#141726]">
+                            {s.candidate.extra.rollNumber}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                    <span className="text-sm font-bold text-[#1E2A5A] tabular-nums shrink-0">
+                      {s.score}/{s.totalMarks}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-[#676D82]">
+                    <span>{s.tabSwitches} tab switch(es)</span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void openDetail(s.attemptId)}
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Inspect
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
         )}
       </div>
 
-      {/* Answer Review & Manual Grading Sheet */}
-      <Dialog open={Boolean(detail) || loadingDetail} onOpenChange={(o) => !o && setDetail(null)}>
-        <SheetContent side="right" className="p-6 max-w-2xl">
-          {loadingDetail || !detail ? (
+      {/* Submission Detail & Side-by-Side Grading Modal */}
+      <Dialog open={Boolean(detail) || detailLoading} onOpenChange={(o) => !o && setDetail(null)}>
+        <DialogContent className="max-w-6xl max-h-[92vh] overflow-y-auto p-5 sm:p-6">
+          {detailLoading || !detail ? (
             <div className="py-12 text-center text-sm text-[#676D82]">Loading submission...</div>
           ) : (
-            <div>
-              <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#EFECE4]">
-                <div>
-                  <DialogTitle>{detail.candidate.name}</DialogTitle>
-                  <DialogDescription>
-                    {detail.candidate.email} · {detail.candidate.phone}
-                  </DialogDescription>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setDetail(null)}
-                  aria-label="Close review drawer"
-                  className="rounded-lg p-1.5 text-[#676D82] hover:bg-[#F3F2EC] cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              {/* Summary Strip */}
-              <div className="mt-4 grid grid-cols-3 gap-3">
-                <div className="rounded-xl border border-[#E7E5DE] bg-[#FAFAF7] p-3">
-                  <p className="text-[11px] text-[#676D82]">Total Score</p>
-                  <p className="mt-1 text-lg font-bold text-[#141726] tabular-nums">
-                    {detail.score} / {detail.totalMarks}
-                  </p>
-                </div>
-                <div className="rounded-xl border border-[#E7E5DE] bg-[#FAFAF7] p-3">
-                  <p className="text-[11px] text-[#676D82]">Tab Switches</p>
-                  <p
-                    className={cn(
-                      "mt-1 text-lg font-bold tabular-nums",
-                      detail.tabSwitches >= 3 ? "text-[#B92B37]" : "text-[#141726]"
-                    )}
-                  >
-                    {detail.tabSwitches}
-                  </p>
-                </div>
-                <div className="rounded-xl border border-[#E7E5DE] bg-[#FAFAF7] p-3">
-                  <p className="text-[11px] text-[#676D82]">Submitted</p>
-                  <p className="mt-1 text-xs font-semibold text-[#141726]">
-                    {detail.submittedAt ? formatDateTime(detail.submittedAt) : "In progress"}
-                  </p>
+            <>
+              <div className="border-b border-[#EFECE4] pb-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 pr-8">
+                  <div>
+                    <DialogTitle className="text-xl">{detail.candidate.name}</DialogTitle>
+                    <DialogDescription className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      {detail.candidate.extra?.rollNumber && (
+                        <span className="font-mono font-semibold text-[#141726]">
+                          Roll No.: {detail.candidate.extra.rollNumber}
+                        </span>
+                      )}
+                      <span>{detail.candidate.email}</span>
+                      <span>· Submitted {formatDateTime(detail.submittedAt)}</span>
+                    </DialogDescription>
+                  </div>
+                  <div className="rounded-xl border border-[#D4DCF3] bg-[#EEF1FA] px-4 py-2 text-right">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1E2A5A]">
+                      Grand Total
+                    </p>
+                    <p className="text-xl font-bold text-[#141726] tabular-nums">
+                      {liveTotals.grandEarned} / {liveTotals.grandMax}
+                    </p>
+                  </div>
                 </div>
               </div>
 
-              {/* Answers List */}
-              <div className="mt-6 space-y-4">
-                {detail.answers.map((ans) => {
-                  const isManualType = ans.type === "short_answer" || ans.type === "paragraph";
-                  const draft = markDrafts[ans.questionId] || { marks: "", comment: "" };
-                  return (
+              {/* Section-by-Section Subtotals Strip */}
+              {liveTotals.sections.length > 0 && (
+                <div className="mt-4 grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {liveTotals.sections.map((st) => (
                     <div
-                      key={ans.questionId}
-                      className="rounded-2xl border border-[#E7E5DE] bg-white p-4 space-y-3"
+                      key={st.sectionId}
+                      className="rounded-xl border border-[#E7E5DE] bg-[#FAFAF7] px-3 py-2"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded-md bg-[#EEF1FA] px-2 py-0.5 text-xs font-semibold text-[#1E2A5A] tabular-nums">
-                            Q{ans.position + 1}
-                          </span>
-                          <span className="rounded-md bg-[#F3F2EC] px-2 py-0.5 text-[11px] text-[#4E5468]">
-                            {QUESTION_TYPE_LABELS[ans.type]}
-                          </span>
-                        </div>
-                        <span className="text-xs font-semibold text-[#141726] tabular-nums">
-                          {ans.needsManualMarking ? "Pending" : ans.finalMarks} / {ans.marksPossible} marks
+                      <p className="text-[11px] font-semibold text-[#4E5468]">{st.title}</p>
+                      <p className="mt-0.5 text-sm font-bold text-[#141726] tabular-nums">
+                        {st.score} / {st.max}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Side-by-side on desktop (lg:grid-cols-12), stacked on mobile */}
+              <div className="mt-5 grid gap-6 lg:grid-cols-12 lg:items-start">
+                {/* Left column: Sticky Answer Sheet Viewer */}
+                <div className="lg:col-span-6 lg:sticky lg:top-0 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-[#141726] flex items-center gap-2">
+                      <FileText className="h-4 w-4 text-[#1E2A5A]" />
+                      Uploaded Answer Sheet
+                    </h2>
+                    {detail.answerSheet && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {detail.answerSheet.viewUrl && (
+                          <Button variant="outline" size="sm" asChild>
+                            <a
+                              href={detail.answerSheet.viewUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              Open tab
+                            </a>
+                          </Button>
+                        )}
+                        {detail.answerSheet.downloadUrl && (
+                          <Button variant="outline" size="sm" asChild>
+                            <a
+                              href={detail.answerSheet.downloadUrl}
+                              download={detail.answerSheet.filename}
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              Download
+                            </a>
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {!detail.answerSheet ? (
+                    <div className="rounded-2xl border border-dashed border-[#D4D1C7] bg-[#FAFAF7] p-8 text-center">
+                      <FileText className="h-8 w-8 text-[#B6B2A6] mx-auto" />
+                      <p className="mt-2 text-sm font-semibold text-[#141726]">
+                        No answer sheet uploaded
+                      </p>
+                      <p className="mt-1 text-xs text-[#676D82]">
+                        This submission does not include a written answer sheet file.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="overflow-hidden rounded-2xl border border-[#E7E5DE] bg-white">
+                      <div className="border-b border-[#EFECE4] bg-[#FAFAF7] px-4 py-2.5 text-xs text-[#4E5468] flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-[#141726] break-words [overflow-wrap:anywhere]">
+                          {detail.answerSheet.filename}
+                        </span>
+                        <span className="tabular-nums">
+                          {formatFileSize(detail.answerSheet.sizeBytes)} ·{" "}
+                          {formatDateTime(detail.answerSheet.uploadedAt)}
                         </span>
                       </div>
 
-                      <p className="text-sm font-medium text-[#141726]">{ans.prompt}</p>
-
-                      <div className="grid gap-2 text-xs">
-                        <div className="rounded-xl bg-[#FAFAF7] border border-[#EFECE4] p-3">
-                          <span className="block font-semibold text-[#676D82] mb-1">
-                            Candidate Answer
-                          </span>
-                          <p className="text-sm text-[#141726] whitespace-pre-wrap">
-                            {renderOptionLabels(ans.candidateValue, ans.options)}
-                          </p>
+                      {sheetIsPdf && detail.answerSheet.viewUrl ? (
+                        <div className="bg-[#F3F2EC]">
+                          <iframe
+                            src={detail.answerSheet.viewUrl}
+                            title={`Answer sheet PDF for ${detail.candidate.name}`}
+                            className="h-[520px] w-full border-0"
+                          />
                         </div>
-
-                        {!isManualType && ans.correctAnswer !== null && (
-                          <div className="rounded-xl bg-[#ECF8F3]/60 border border-[#BCE5D3] p-3">
-                            <span className="block font-semibold text-[#0B6342] mb-1">
-                              Expected Answer
-                            </span>
-                            <p className="text-sm text-[#0B6342]">
-                              {renderOptionLabels(ans.correctAnswer, ans.options)}
-                            </p>
-                          </div>
-                        )}
-                      </div>
-
-                      {isManualType && (
-                        <div className="pt-2 border-t border-[#EFECE4] flex flex-col sm:flex-row items-stretch sm:items-end gap-2">
-                          <div className="w-full sm:w-28">
-                            <label
-                              htmlFor={`marks-${ans.questionId}`}
-                              className="block text-[11px] font-medium text-[#4E5468] mb-1"
+                      ) : sheetIsImage && detail.answerSheet.viewUrl ? (
+                        <div className="relative bg-[#FAFAF7] p-3">
+                          <img
+                            src={detail.answerSheet.viewUrl}
+                            alt={`Answer sheet image for ${detail.candidate.name}`}
+                            className="max-h-[520px] w-full object-contain rounded-lg cursor-zoom-in"
+                            onClick={() => setZoomImageUrl(detail.answerSheet?.viewUrl || null)}
+                          />
+                          <div className="mt-2 flex justify-end">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setZoomImageUrl(detail.answerSheet?.viewUrl || null)}
                             >
-                              Award (0 to {ans.marksPossible})
-                            </label>
-                            <Input
-                              id={`marks-${ans.questionId}`}
-                              type="number"
-                              min={0}
-                              max={ans.marksPossible}
-                              step="0.5"
-                              value={draft.marks}
-                              onChange={(e) =>
-                                setMarkDrafts((prev) => ({
-                                  ...prev,
-                                  [ans.questionId]: { ...draft, marks: e.target.value },
-                                }))
-                              }
-                              className="h-9"
-                            />
+                              <Maximize2 className="h-3.5 w-3.5" />
+                              Zoom sheet
+                            </Button>
                           </div>
-                          <div className="flex-1">
-                            <label
-                              htmlFor={`comment-${ans.questionId}`}
-                              className="block text-[11px] font-medium text-[#4E5468] mb-1"
-                            >
-                              Grader note (optional)
-                            </label>
-                            <Input
-                              id={`comment-${ans.questionId}`}
-                              value={draft.comment}
-                              placeholder="Optional feedback..."
-                              onChange={(e) =>
-                                setMarkDrafts((prev) => ({
-                                  ...prev,
-                                  [ans.questionId]: { ...draft, comment: e.target.value },
-                                }))
-                              }
-                              className="h-9"
-                            />
-                          </div>
-                          <Button
-                            size="sm"
-                            className="h-9"
-                            disabled={savingQuestionId === ans.questionId}
-                            onClick={() => saveManualMark(ans.questionId, ans.marksPossible)}
-                          >
-                            {savingQuestionId === ans.questionId ? "Saving..." : "Save Mark"}
-                          </Button>
+                        </div>
+                      ) : (
+                        <div className="p-8 text-center text-xs text-[#676D82]">
+                          Inline preview unavailable. Use Open tab or Download above.
                         </div>
                       )}
                     </div>
-                  );
-                })}
+                  )}
+
+                  {/* Audit Events summary */}
+                  <div className="rounded-xl border border-[#E7E5DE] bg-[#FAFAF7] p-3.5">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-[#676D82]">
+                      Proctoring Events ({detail.events.length})
+                    </p>
+                    {detail.events.length === 0 ? (
+                      <p className="mt-1.5 text-xs text-[#0B6342] flex items-center gap-1.5">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        No tab switches recorded during this attempt.
+                      </p>
+                    ) : (
+                      <ul className="mt-2 space-y-1 text-xs text-[#4E5468]">
+                        {detail.events.map((ev, i) => (
+                          <li key={i} className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-[#8A4D06]">
+                              {ev.type === "tab_hidden" ? "Tab hidden" : "Window blur"}
+                            </span>
+                            <span className="tabular-nums text-[#676D82]">
+                              {formatDateTime(ev.at)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right column: Per-Question Marks & MCQ Breakdown */}
+                <div className="lg:col-span-6 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-[#141726]">
+                      Question-by-Question Grading (
+                      {detail.answers.filter((a) => a.type !== "file_upload").length} items)
+                    </h2>
+                  </div>
+
+                  <div className="space-y-3">
+                    {detail.answers
+                      .filter((a) => a.type !== "file_upload")
+                      .map((ans, idx) => {
+                        const paperNum = ans.number ?? idx + 1;
+                        const maxM = ans.maxMarks ?? ans.marksPossible;
+                        const isManual =
+                          ans.type === "written" ||
+                          ans.type === "paragraph" ||
+                          ans.type === "short_answer";
+                        const isSaved = Boolean(savedAnswerIds[ans.questionId]);
+
+                        return (
+                          <div
+                            key={ans.questionId}
+                            className="rounded-xl border border-[#E7E5DE] bg-white p-4 space-y-2.5"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#676D82]">
+                                  Q{paperNum} · {QUESTION_TYPE_LABELS[ans.type] || ans.type}
+                                </span>
+                                {ans.prompt && (
+                                  <p className="mt-0.5 text-sm font-semibold text-[#141726] leading-snug break-words [overflow-wrap:anywhere]">
+                                    {ans.prompt}
+                                  </p>
+                                )}
+                              </div>
+
+                              {!isManual && (
+                                <span
+                                  className={cn(
+                                    "shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold tabular-nums",
+                                    (ans.autoMarks ?? 0) >= maxM
+                                      ? "bg-[#ECF8F3] text-[#0B6342]"
+                                      : "bg-[#F3F2EC] text-[#4E5468]"
+                                  )}
+                                >
+                                  {ans.autoMarks ?? 0} / {maxM}
+                                </span>
+                              )}
+                            </div>
+
+                            {ans.type !== "written" && (
+                              <div className="rounded-lg bg-[#FAFAF7] border border-[#EFECE4] p-2.5 text-xs sm:text-sm text-[#141726] leading-relaxed break-words [overflow-wrap:anywhere]">
+                                {renderAnswerText(ans)}
+                              </div>
+                            )}
+
+                            {isManual && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <label
+                                  htmlFor={`grade-${ans.questionId}`}
+                                  className="text-xs font-medium text-[#4E5468]"
+                                >
+                                  Marks (0 to {maxM}):
+                                </label>
+                                <div className="flex items-center gap-2">
+                                  <Input
+                                    id={`grade-${ans.questionId}`}
+                                    type="number"
+                                    min={0}
+                                    max={maxM}
+                                    step={0.5}
+                                    value={gradeInputs[ans.questionId] ?? ""}
+                                    onChange={(e) =>
+                                      setGradeInputs((prev) => ({
+                                        ...prev,
+                                        [ans.questionId]: e.target.value,
+                                      }))
+                                    }
+                                    className="h-8 w-20 text-xs tabular-nums"
+                                  />
+                                  <span className="text-xs font-medium text-[#676D82] tabular-nums">
+                                    / {maxM}
+                                  </span>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8"
+                                    disabled={savingAnswerId === ans.questionId}
+                                    onClick={() => void saveGrade(ans.questionId, maxM)}
+                                  >
+                                    {isSaved ? (
+                                      <>
+                                        <Check className="h-3.5 w-3.5 text-[#0F7A52]" />
+                                        Saved
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Save className="h-3.5 w-3.5" />
+                                        {savingAnswerId === ans.questionId ? "Saving..." : "Save"}
+                                      </>
+                                    )}
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
               </div>
-            </div>
+            </>
           )}
-        </SheetContent>
+        </DialogContent>
+      </Dialog>
+
+      {/* Image zoom lightbox for image answer sheets */}
+      <Dialog open={Boolean(zoomImageUrl)} onOpenChange={(o) => !o && setZoomImageUrl(null)}>
+        <DialogContent className="max-w-4xl p-3 bg-[#141726] border-[#2A2F45]" showClose={false}>
+          <DialogTitle className="sr-only">Zoomed answer sheet image</DialogTitle>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setZoomImageUrl(null)}
+              aria-label="Close zoomed answer sheet"
+              className="absolute right-2 top-2 rounded-lg bg-white/15 p-2 text-white hover:bg-white/25 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            {zoomImageUrl && (
+              <img
+                src={zoomImageUrl}
+                alt="Zoomed answer sheet"
+                className="w-full max-h-[85vh] object-contain rounded-xl bg-white p-3"
+              />
+            )}
+          </div>
+        </DialogContent>
       </Dialog>
     </div>
   );

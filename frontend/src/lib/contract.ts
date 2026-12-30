@@ -1,6 +1,5 @@
 /**
- * Exam Portal API Contract (v1)
- * Aligned with backend /workspace/exam-portal/src/types/api-contract.ts
+ * Exam Portal API Contract (v1 + v2 Chemistry Exam extensions)
  */
 
 export type CandidateStatus =
@@ -16,11 +15,23 @@ export type QuestionType =
   | "dropdown"
   | "true_false"
   | "short_answer"
-  | "paragraph";
+  | "paragraph"
+  | "written"
+  | "file_upload";
 
 export type AnswerValue = string | string[] | null;
 
 export type AttemptEventType = "tab_hidden" | "tab_visible" | "fullscreen_exit";
+
+export interface RegistrationField {
+  key: string;
+  label: string;
+  type: "text" | "number";
+  required: boolean;
+  placeholder?: string;
+  pattern?: string;
+  maxLength?: number;
+}
 
 export interface PublicExam {
   id: string;
@@ -33,12 +44,20 @@ export interface PublicExam {
   opensAt: string | null;
   closesAt: string | null;
   registrationOpen: boolean;
+  // v2 fields
+  registrationFields?: RegistrationField[];
+  headerLines?: string[];
+  requireAnswerSheet?: boolean;
+  answerSheetGraceMinutes?: number;
+  answerSheetMaxBytes?: number;
+  answerSheetAccept?: string[];
 }
 
 export interface CandidateAttemptSummary {
   id: string;
   startedAt: string;
   deadlineAt: string;
+  uploadDeadlineAt?: string | null;
   submittedAt: string | null;
   autoSubmitted?: boolean;
   score?: number | null;
@@ -51,6 +70,7 @@ export interface Candidate {
   name: string;
   email: string;
   phone: string;
+  extra?: Record<string, string>;
   accessCode: string | null;
   status: CandidateStatus;
   rejectionReason?: string | null;
@@ -63,6 +83,7 @@ export interface RegisterRequest {
   email: string;
   phone: string;
   examId?: string;
+  extra?: Record<string, string>;
 }
 
 export interface RegisterResponse {
@@ -87,6 +108,7 @@ export interface ExamSection {
   examId?: string;
   title: string;
   description?: string | null;
+  banner?: string | null;
   position?: number;
 }
 
@@ -96,15 +118,29 @@ export interface QuestionOption {
   imageUrl?: string | null;
 }
 
+export interface QuestionPart {
+  label: string;
+  text: string;
+  marks?: number;
+}
+
+export interface QuestionAlternative {
+  prompt?: string;
+  parts?: QuestionPart[];
+}
+
 export interface Question {
   id: string;
   sectionId?: string | null;
   position: number;
+  number?: number;
   type: QuestionType;
   prompt: string;
   helpText?: string | null;
   imageUrl?: string | null;
   options?: QuestionOption[];
+  parts?: QuestionPart[];
+  alternatives?: QuestionAlternative[];
   marks: number;
   required: boolean;
 }
@@ -114,10 +150,35 @@ export interface AdminQuestion extends Question {
   correctAnswer: string | string[] | null;
 }
 
+export interface AnswerSheet {
+  id?: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+  viewUrl?: string;
+  downloadUrl?: string;
+}
+
+export interface UploadUrlRequest {
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
+export interface UploadUrlResponse {
+  uploadUrl: string;
+  method: "PUT";
+  headers?: Record<string, string>;
+  key: string;
+  expiresAt: string;
+}
+
 export interface AttemptMeta {
   id: string;
   startedAt: string;
   deadlineAt: string;
+  uploadDeadlineAt?: string | null;
   serverNow: string;
   submittedAt?: string | null;
   autoSubmitted?: boolean;
@@ -125,13 +186,20 @@ export interface AttemptMeta {
 
 export interface StartAttemptResponse {
   attempt: AttemptMeta;
-  sections: Array<{ id: string; title: string; description?: string | null }>;
+  sections: Array<{
+    id: string;
+    title: string;
+    description?: string | null;
+    banner?: string | null;
+  }>;
   questions: Question[];
 }
 
 export interface CurrentAttemptResponse extends StartAttemptResponse {
   answers: Record<string, AnswerValue>;
   flagged: string[];
+  answerSheet?: AnswerSheet | null;
+  answerSheetMissing?: boolean;
 }
 
 export interface SaveAnswerRequest {
@@ -233,6 +301,12 @@ export interface AdminExam {
   autoApprove: boolean;
   questionCount: number;
   totalMarks: number;
+  registrationFields?: RegistrationField[];
+  headerLines?: string[];
+  requireAnswerSheet?: boolean;
+  answerSheetGraceMinutes?: number;
+  answerSheetMaxBytes?: number;
+  answerSheetAccept?: string[];
   createdAt?: string;
   updatedAt?: string;
 }
@@ -244,11 +318,14 @@ export type AdminExamPatch = Partial<
 export interface CreateQuestionRequest {
   sectionId?: string | null;
   position?: number;
+  number?: number;
   type: QuestionType;
   prompt: string;
   helpText?: string | null;
   imageUrl?: string | null;
   options?: QuestionOption[];
+  parts?: QuestionPart[];
+  alternatives?: QuestionAlternative[];
   correctAnswer?: string | string[] | null;
   marks: number;
   required?: boolean;
@@ -276,6 +353,7 @@ export interface SubmissionSummary {
     name: string;
     email: string;
     phone: string;
+    extra?: Record<string, string>;
   };
   startedAt: string;
   submittedAt: string | null;
@@ -286,15 +364,26 @@ export interface SubmissionSummary {
   needsManualMarking: boolean;
 }
 
+export interface SectionTotal {
+  sectionId: string;
+  title: string;
+  score: number;
+  max: number;
+}
+
 export interface SubmissionAnswerDetail {
   questionId: string;
   sectionId: string | null;
   position: number;
+  number?: number;
   type: QuestionType;
   prompt: string;
   imageUrl: string | null;
   options?: QuestionOption[];
+  parts?: QuestionPart[];
+  alternatives?: QuestionAlternative[];
   marksPossible: number;
+  maxMarks?: number;
   correctAnswer: string | string[] | null;
   candidateValue: AnswerValue;
   flagged: boolean;
@@ -306,6 +395,8 @@ export interface SubmissionAnswerDetail {
 }
 
 export interface SubmissionDetail extends SubmissionSummary {
+  answerSheet?: AnswerSheet | null;
+  sectionTotals?: SectionTotal[];
   answers: SubmissionAnswerDetail[];
   events: Array<{ type: AttemptEventType; at: string }>;
 }

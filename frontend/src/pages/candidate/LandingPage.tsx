@@ -28,12 +28,9 @@ export function LandingPage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [extraValues, setExtraValues] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
-  const [fieldErrors, setFieldErrors] = useState<{
-    name?: string;
-    email?: string;
-    phone?: string;
-  }>({});
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<{ code: string; message: string } | null>(null);
 
   useEffect(() => {
@@ -57,11 +54,27 @@ export function LandingPage() {
   }, []);
 
   function validate() {
-    const errs: { name?: string; email?: string; phone?: string } = {};
+    const errs: Record<string, string> = {};
     if (name.trim().length < 2) errs.name = "Please enter your full name.";
     if (!isValidEmail(email)) errs.email = "Please enter a valid email address.";
     if (phone.trim().replace(/[^0-9+]/g, "").length < 7) {
       errs.phone = "Please enter a valid phone number.";
+    }
+    for (const f of exam?.registrationFields || []) {
+      const val = (extraValues[f.key] || "").trim();
+      if (f.required && !val) {
+        errs[f.key] = `Please enter your ${f.label.toLowerCase()}.`;
+      } else if (f.maxLength && val.length > f.maxLength) {
+        errs[f.key] = `${f.label} must be at most ${f.maxLength} characters.`;
+      } else if (f.pattern && val) {
+        try {
+          if (!new RegExp(f.pattern).test(val)) {
+            errs[f.key] = `Please enter a valid ${f.label.toLowerCase()}.`;
+          }
+        } catch {
+          // Ignore malformed regex from server
+        }
+      }
     }
     setFieldErrors(errs);
     return Object.keys(errs).length === 0;
@@ -73,10 +86,16 @@ export function LandingPage() {
     if (!validate()) return;
     setSubmitting(true);
     try {
+      const extra: Record<string, string> = {};
+      for (const f of exam?.registrationFields || []) {
+        const val = (extraValues[f.key] || "").trim();
+        if (val) extra[f.key] = val;
+      }
       const res = await api.registerCandidate({
         name: name.trim(),
         email: email.trim(),
         phone: phone.trim(),
+        ...(Object.keys(extra).length > 0 ? { extra } : {}),
       });
       saveAccessCode(res.candidate.id, res.accessCode);
       navigate("/waiting", {
@@ -84,7 +103,11 @@ export function LandingPage() {
       });
     } catch (err) {
       if (err instanceof ApiError) {
-        setFormError({ code: err.code, message: err.message });
+        if (err.code === "invalid_field" && err.field) {
+          setFieldErrors((prev) => ({ ...prev, [err.field!]: err.message }));
+        } else {
+          setFormError({ code: err.code, message: err.message });
+        }
       } else {
         setFormError({
           code: "unknown",
@@ -154,12 +177,25 @@ export function LandingPage() {
                   {exam.registrationOpen ? "Registration Open" : "Registration Closed"}
                 </span>
 
-                <h1 className="mt-4 text-3xl sm:text-4xl font-bold tracking-tight text-[#141726]">
+                <h1 className="mt-4 text-3xl sm:text-4xl font-bold tracking-tight text-[#141726] break-words [overflow-wrap:anywhere]">
                   {exam.title}
                 </h1>
                 <p className="mt-3 text-sm sm:text-base text-[#4E5468] leading-relaxed">
                   {exam.description}
                 </p>
+
+                {exam.headerLines && exam.headerLines.length > 0 && (
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {exam.headerLines.map((line) => (
+                      <span
+                        key={line}
+                        className="inline-flex items-center rounded-lg border border-[#D4DCF3] bg-[#F7F9FE] px-2.5 py-1 text-xs font-medium text-[#1E2A5A]"
+                      >
+                        {line}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Exam info chips */}
@@ -170,7 +206,9 @@ export function LandingPage() {
                     Duration
                   </div>
                   <p className="mt-1.5 text-base font-semibold text-[#141726] tabular-nums">
-                    {exam.durationMinutes} min
+                    {exam.durationMinutes >= 60 && exam.durationMinutes % 60 === 0
+                      ? `${exam.durationMinutes / 60} hours`
+                      : `${exam.durationMinutes} min`}
                   </p>
                 </div>
                 <div className="card-subtle rounded-xl p-3.5">
@@ -185,7 +223,7 @@ export function LandingPage() {
                 <div className="card-subtle rounded-xl p-3.5">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-[#676D82]">
                     <Award className="h-3.5 w-3.5 text-[#1E2A5A]" />
-                    Total Marks
+                    Max Marks
                   </div>
                   <p className="mt-1.5 text-base font-semibold text-[#141726] tabular-nums">
                     {exam.totalMarks} pts
@@ -222,8 +260,12 @@ export function LandingPage() {
                     },
                     {
                       step: "3",
-                      title: "Complete the assessment with autosave",
-                      body: "Every response saves automatically in the background. Flag tricky questions and review everything before submitting.",
+                      title: exam.requireAnswerSheet
+                        ? "Complete MCQs, write Sections B to E on paper, and upload PDF"
+                        : "Complete the assessment with autosave",
+                      body: exam.requireAnswerSheet
+                        ? `Section A saves automatically online. Write Sections B to E on paper, scan all pages into ONE PDF, and upload within the ${exam.answerSheetGraceMinutes ?? 10}-minute upload grace window.`
+                        : "Every response saves automatically in the background. Flag tricky questions and review everything before submitting.",
                     },
                   ].map((item) => (
                     <li key={item.step} className="flex items-start gap-3.5">
@@ -327,6 +369,47 @@ export function LandingPage() {
                       <p className="mt-1 text-xs text-[#B92B37]">{fieldErrors.phone}</p>
                     )}
                   </div>
+
+                  {/* Dynamic v2 registration fields (e.g. Roll number) */}
+                  {(exam.registrationFields || []).map((field) => {
+                    const inputId = `reg-extra-${field.key}`;
+                    return (
+                      <div key={field.key}>
+                        <FieldLabel htmlFor={inputId}>
+                          {field.label}
+                          {field.required && (
+                            <span className="ml-1 text-[#B92B37]" aria-hidden="true">
+                              *
+                            </span>
+                          )}
+                        </FieldLabel>
+                        <Input
+                          id={inputId}
+                          type={field.type === "number" ? "number" : "text"}
+                          placeholder={field.placeholder || `Enter ${field.label.toLowerCase()}`}
+                          maxLength={field.maxLength}
+                          value={extraValues[field.key] || ""}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setExtraValues((prev) => ({ ...prev, [field.key]: nextVal }));
+                            if (fieldErrors[field.key]) {
+                              setFieldErrors((prev) => {
+                                const copy = { ...prev };
+                                delete copy[field.key];
+                                return copy;
+                              });
+                            }
+                          }}
+                          aria-required={field.required}
+                          aria-invalid={Boolean(fieldErrors[field.key])}
+                          disabled={!exam.registrationOpen || submitting}
+                        />
+                        {fieldErrors[field.key] && (
+                          <p className="mt-1 text-xs text-[#B92B37]">{fieldErrors[field.key]}</p>
+                        )}
+                      </div>
+                    );
+                  })}
 
                   <Button
                     type="submit"

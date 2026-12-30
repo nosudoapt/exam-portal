@@ -3,6 +3,7 @@ import type {
   AdminExam,
   AdminQuestion,
   AllowlistEntry,
+  AnswerSheet,
   AnswerValue,
   AttemptEventRequest,
   Candidate,
@@ -13,13 +14,14 @@ import type {
   RegisterRequest,
   ResumeRequest,
   SaveAnswerRequest,
+  SectionTotal,
   SubmissionAnswerDetail,
   SubmissionDetail,
   SubmissionSummary,
+  UploadUrlRequest,
 } from "@/lib/contract";
 import { isValidEmail } from "@/lib/utils";
 import {
-  ARCHITECTURE_DIAGRAM_SVG,
   INITIAL_ACTIVITY,
   INITIAL_ALLOWLIST,
   INITIAL_ATTEMPTS,
@@ -27,6 +29,7 @@ import {
   INITIAL_EXAM,
   INITIAL_QUESTIONS,
   INITIAL_SECTIONS,
+  SAMPLE_ANSWER_SHEET_PDF,
   type MockAttempt,
   type MockCandidateRecord,
 } from "./seed";
@@ -38,27 +41,55 @@ const candidates: MockCandidateRecord[] = structuredClone(INITIAL_CANDIDATES);
 const attempts: MockAttempt[] = structuredClone(INITIAL_ATTEMPTS);
 const allowlist: AllowlistEntry[] = structuredClone(INITIAL_ALLOWLIST);
 const activity = structuredClone(INITIAL_ACTIVITY);
-const uploadedImages = new Map<string, { contentType: string; body: ArrayBuffer | string }>([
-  ["arch-diagram-1", { contentType: "image/svg+xml", body: ARCHITECTURE_DIAGRAM_SVG }],
+
+const uploadedImages = new Map<string, { contentType: string; body: ArrayBuffer | string }>();
+const pendingSheetMeta = new Map<
+  string,
+  { attemptId: string; filename: string; contentType: string; sizeBytes: number }
+>();
+const storedSheets = new Map<
+  string,
+  { filename: string; contentType: string; body: ArrayBuffer | string }
+>([
+  [
+    "sheet-kabir-1",
+    {
+      filename: "CHEM-2026-014-Mock4-AnswerSheet.pdf",
+      contentType: "application/pdf",
+      body: SAMPLE_ANSWER_SHEET_PDF,
+    },
+  ],
 ]);
 
 function getActiveCandidateId(): string | null {
-  try { return localStorage.getItem("ep_mock_candidate_id"); } catch { return null; }
+  try {
+    return localStorage.getItem("ep_mock_candidate_id");
+  } catch {
+    return null;
+  }
 }
 function setActiveCandidateId(id: string | null) {
   try {
     if (id) localStorage.setItem("ep_mock_candidate_id", id);
     else localStorage.removeItem("ep_mock_candidate_id");
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
 }
 function isAdminLoggedIn(): boolean {
-  try { return localStorage.getItem("ep_mock_admin") === "1"; } catch { return false; }
+  try {
+    return localStorage.getItem("ep_mock_admin") === "1";
+  } catch {
+    return false;
+  }
 }
 function setAdminLoggedIn(v: boolean) {
   try {
     if (v) localStorage.setItem("ep_mock_admin", "1");
     else localStorage.removeItem("ep_mock_admin");
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
 }
 
 function getPublishedExam(): AdminExam {
@@ -81,6 +112,7 @@ function sanitizeCandidateForMe(c: MockCandidateRecord): Candidate {
     name: c.name,
     email: c.email,
     phone: c.phone,
+    extra: c.extra ? { ...c.extra } : {},
     accessCode: null,
     status: c.status,
     rejectionReason: c.rejectionReason ?? null,
@@ -98,7 +130,7 @@ function scoreQuestion(
   q: AdminQuestion,
   given: AnswerValue
 ): { autoMarks: number | null; needsManual: boolean } {
-  if (q.type === "short_answer" || q.type === "paragraph") {
+  if (q.type === "short_answer" || q.type === "paragraph" || q.type === "written") {
     return { autoMarks: null, needsManual: true };
   }
   if (given === null || given === undefined) return { autoMarks: 0, needsManual: false };
@@ -120,10 +152,16 @@ function computeSubmissionDetail(att: MockAttempt): SubmissionDetail {
   const cand = candidates.find((c) => c.id === att.candidateId)!;
   const exam = exams.find((e) => e.id === att.examId) || getPublishedExam();
   const qs = questionsByExam[att.examId] || [];
+  const secs = sectionsByExam[att.examId] || [];
 
   let totalScore = 0;
   let totalMarks = 0;
   let needsManualMarking = false;
+
+  const secScoreMap = new Map<string, { title: string; score: number; max: number }>();
+  for (const s of secs) {
+    secScoreMap.set(s.id, { title: s.title, score: 0, max: 0 });
+  }
 
   const answerDetails: SubmissionAnswerDetail[] = qs.map((q, idx) => {
     totalMarks += q.marks;
@@ -134,15 +172,25 @@ function computeSubmissionDetail(att: MockAttempt): SubmissionDetail {
     if (needsManual && !manual) needsManualMarking = true;
     totalScore += finalMarks;
 
+    if (q.sectionId && secScoreMap.has(q.sectionId)) {
+      const bucket = secScoreMap.get(q.sectionId)!;
+      bucket.score += finalMarks;
+      bucket.max += q.marks;
+    }
+
     return {
       questionId: q.id,
       sectionId: q.sectionId ?? null,
       position: idx,
+      number: q.number ?? idx + 1,
       type: q.type,
       prompt: q.prompt,
       imageUrl: q.imageUrl ?? null,
       options: q.options,
+      parts: q.parts,
+      alternatives: q.alternatives,
       marksPossible: q.marks,
+      maxMarks: q.marks,
       correctAnswer: q.correctAnswer ?? null,
       candidateValue: given,
       flagged: att.flagged.includes(q.id),
@@ -152,6 +200,11 @@ function computeSubmissionDetail(att: MockAttempt): SubmissionDetail {
       needsManualMarking: needsManual && !manual,
       graderComment: manual?.comment ?? null,
     };
+  });
+
+  const sectionTotals: SectionTotal[] = secs.map((s) => {
+    const b = secScoreMap.get(s.id) || { title: s.title, score: 0, max: 0 };
+    return { sectionId: s.id, title: b.title, score: b.score, max: b.max };
   });
 
   const tabSwitches = att.events.filter((e) => e.type === "tab_hidden").length;
@@ -165,6 +218,7 @@ function computeSubmissionDetail(att: MockAttempt): SubmissionDetail {
       name: cand.name,
       email: cand.email,
       phone: cand.phone,
+      extra: cand.extra ? { ...cand.extra } : {},
     },
     startedAt: att.startedAt,
     submittedAt: att.submittedAt,
@@ -173,6 +227,8 @@ function computeSubmissionDetail(att: MockAttempt): SubmissionDetail {
     totalMarks,
     tabSwitches,
     needsManualMarking,
+    answerSheet: att.answerSheet,
+    sectionTotals,
     events: att.events,
     answers: answerDetails,
   };
@@ -189,6 +245,50 @@ function requireAdmin() {
 }
 
 export const handlers = [
+  // Same-origin proxy answer sheet viewer/download (mock mode)
+  http.get("/api/admin/submissions/:attemptId/answer-sheet", ({ params, request }) => {
+    const url = new URL(request.url);
+    const isDownload = url.searchParams.get("download") === "1";
+    const attId = String(params.attemptId);
+    const att = attempts.find((a) => a.id === attId);
+    const sheet =
+      (att?.answerSheet?.id ? storedSheets.get(att.answerSheet.id) : undefined) ||
+      Array.from(storedSheets.values())[0];
+    if (!sheet) return new HttpResponse("Not found", { status: 404 });
+    return new HttpResponse(sheet.body, {
+      status: 200,
+      headers: {
+        "Content-Type": sheet.contentType,
+        "Content-Disposition": `${isDownload ? "attachment" : "inline"}; filename="${sheet.filename}"`,
+      },
+    });
+  }),
+
+  http.get("/api/admin/answer-sheets/:id/download", ({ params }) => {
+    const sheet = storedSheets.get(String(params.id));
+    if (!sheet) return new HttpResponse("Not found", { status: 404 });
+    return new HttpResponse(sheet.body, {
+      status: 200,
+      headers: {
+        "Content-Type": sheet.contentType,
+        "Content-Disposition": `attachment; filename="${sheet.filename}"`,
+      },
+    });
+  }),
+
+  // Direct PUT target for mock presigned answer-sheet upload
+  http.put("/api/mock-upload/:key", async ({ params, request }) => {
+    const key = String(params.key);
+    const meta = pendingSheetMeta.get(key);
+    const buf = await request.arrayBuffer();
+    storedSheets.set(key, {
+      filename: meta?.filename || "answer-sheet.pdf",
+      contentType: meta?.contentType || request.headers.get("content-type") || "application/pdf",
+      body: buf,
+    });
+    return new HttpResponse(null, { status: 200 });
+  }),
+
   http.get("/api/images/:id", ({ params }) => {
     const entry = uploadedImages.get(String(params.id));
     if (!entry) return new HttpResponse("Not found", { status: 404 });
@@ -212,6 +312,18 @@ export const handlers = [
       opensAt: exam.opensAt,
       closesAt: exam.closesAt,
       registrationOpen: exam.published,
+      registrationFields: exam.registrationFields || [],
+      headerLines: exam.headerLines || [],
+      requireAnswerSheet: Boolean(exam.requireAnswerSheet),
+      answerSheetGraceMinutes: exam.answerSheetGraceMinutes ?? 10,
+      answerSheetMaxBytes: exam.answerSheetMaxBytes ?? 10485760,
+      answerSheetAccept: exam.answerSheetAccept ?? [
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/heic",
+        "image/webp",
+      ],
     });
   }),
 
@@ -225,6 +337,35 @@ export const handlers = [
         { error: "registration_closed", message: "Registration is currently closed." },
         { status: 403 }
       );
+    }
+
+    // Validate v2 dynamic registrationFields
+    const extra: Record<string, string> = {};
+    for (const f of exam.registrationFields || []) {
+      const rawVal = (body.extra?.[f.key] ?? "").trim();
+      if (f.required && !rawVal) {
+        return HttpResponse.json(
+          { error: "invalid_field", field: f.key, message: `${f.label} is required.` },
+          { status: 400 }
+        );
+      }
+      if (f.maxLength && rawVal.length > f.maxLength) {
+        return HttpResponse.json(
+          {
+            error: "invalid_field",
+            field: f.key,
+            message: `${f.label} must be at most ${f.maxLength} characters.`,
+          },
+          { status: 400 }
+        );
+      }
+      if (f.pattern && rawVal && !new RegExp(f.pattern).test(rawVal)) {
+        return HttpResponse.json(
+          { error: "invalid_field", field: f.key, message: `${f.label} format is invalid.` },
+          { status: 400 }
+        );
+      }
+      if (rawVal) extra[f.key] = rawVal;
     }
 
     const onAllowlist = allowlist.some((a) => a.email === email);
@@ -255,6 +396,7 @@ export const handlers = [
       name: body.name.trim(),
       email,
       phone: body.phone.trim(),
+      extra,
       accessCode,
       secretAccessCode: accessCode,
       status: exam.autoApprove || onAllowlist ? "approved" : "pending",
@@ -271,7 +413,7 @@ export const handlers = [
       action: "candidate.registered",
       targetType: "candidate",
       targetId: newCand.id,
-      metadata: { name: newCand.name, examTitle: exam.title },
+      metadata: { name: newCand.name, ...extra },
       createdAt: new Date().toISOString(),
     });
 
@@ -335,17 +477,22 @@ export const handlers = [
     const nowIso = new Date().toISOString();
 
     if (!att) {
-      const deadlineIso = new Date(Date.now() + exam.durationMinutes * 60_000).toISOString();
+      const deadlineMs = Date.now() + exam.durationMinutes * 60_000;
+      const graceMins = exam.requireAnswerSheet ? (exam.answerSheetGraceMinutes ?? 10) : 0;
+      const deadlineIso = new Date(deadlineMs).toISOString();
+      const uploadDeadlineIso = graceMins > 0 ? new Date(deadlineMs + graceMins * 60_000).toISOString() : null;
       att = {
         id: `att-${Date.now()}`,
         examId: exam.id,
         candidateId: cand.id,
         startedAt: nowIso,
         deadlineAt: deadlineIso,
+        uploadDeadlineAt: uploadDeadlineIso,
         submittedAt: null,
         autoSubmitted: false,
         answers: {},
         flagged: [],
+        answerSheet: null,
         events: [],
         manualMarks: {},
       };
@@ -355,18 +502,9 @@ export const handlers = [
         id: att.id,
         startedAt: att.startedAt,
         deadlineAt: att.deadlineAt,
+        uploadDeadlineAt: att.uploadDeadlineAt,
         submittedAt: null,
       };
-      activity.unshift({
-        id: `act-${Date.now()}`,
-        actorType: "candidate",
-        actorId: cand.id,
-        action: "attempt.started",
-        targetType: "attempt",
-        targetId: att.id,
-        metadata: { name: cand.name },
-        createdAt: nowIso,
-      });
     }
 
     return HttpResponse.json({
@@ -374,6 +512,7 @@ export const handlers = [
         id: att.id,
         startedAt: att.startedAt,
         deadlineAt: att.deadlineAt,
+        uploadDeadlineAt: att.uploadDeadlineAt,
         serverNow: nowIso,
       },
       sections: sectionsByExam[exam.id] || [],
@@ -395,12 +534,16 @@ export const handlers = [
         id: att.id,
         startedAt: att.startedAt,
         deadlineAt: att.deadlineAt,
+        uploadDeadlineAt: att.uploadDeadlineAt,
         serverNow: new Date().toISOString(),
+        submittedAt: att.submittedAt,
+        autoSubmitted: att.autoSubmitted,
       },
       sections: sectionsByExam[att.examId] || [],
       questions: (questionsByExam[att.examId] || []).map(stripCorrect),
       answers: att.answers,
       flagged: att.flagged,
+      answerSheet: att.answerSheet,
     });
   }),
 
@@ -413,6 +556,12 @@ export const handlers = [
     if (!att) {
       return HttpResponse.json({ error: "attempt_closed", message: "Attempt is not active." }, { status: 400 });
     }
+    if (Date.now() > new Date(att.deadlineAt).getTime()) {
+      return HttpResponse.json(
+        { error: "attempt_expired", message: "Exam time has ended. Answers are now read-only." },
+        { status: 409 }
+      );
+    }
     const qId = String(params.questionId);
     const body = (await request.json()) as SaveAnswerRequest;
     att.answers[qId] = body.value;
@@ -423,6 +572,77 @@ export const handlers = [
       att.flagged = Array.from(set);
     }
     return HttpResponse.json({ savedAt: new Date().toISOString() });
+  }),
+
+  http.post("/api/attempts/current/answer-sheet/upload-url", async ({ request }) => {
+    const cand = candidates.find((c) => c.id === getActiveCandidateId());
+    if (!cand) {
+      return HttpResponse.json({ error: "unauthorized", message: "Not authenticated." }, { status: 401 });
+    }
+    const att = attempts.find((a) => a.candidateId === cand.id && !a.submittedAt);
+    if (!att) {
+      return HttpResponse.json({ error: "attempt_closed", message: "Attempt is not active." }, { status: 400 });
+    }
+    const exam = exams.find((e) => e.id === att.examId) || getPublishedExam();
+    const body = (await request.json()) as UploadUrlRequest;
+    const maxBytes = exam.answerSheetMaxBytes ?? 10485760;
+    const allowed = exam.answerSheetAccept ?? [
+      "application/pdf",
+      "image/jpeg",
+      "image/png",
+      "image/heic",
+      "image/webp",
+    ];
+    if (body.sizeBytes > maxBytes) {
+      return HttpResponse.json(
+        { error: "too_large", message: "File exceeds the 10 MB maximum size limit." },
+        { status: 400 }
+      );
+    }
+    if (!allowed.includes(body.contentType)) {
+      return HttpResponse.json(
+        { error: "invalid_type", message: "Unsupported file type. Upload a PDF or image." },
+        { status: 400 }
+      );
+    }
+    const key = `sheet-${att.id}-${Date.now()}`;
+    pendingSheetMeta.set(key, {
+      attemptId: att.id,
+      filename: body.filename,
+      contentType: body.contentType,
+      sizeBytes: body.sizeBytes,
+    });
+    return HttpResponse.json({
+      uploadUrl: `/api/mock-upload/${key}`,
+      method: "PUT",
+      headers: { "Content-Type": body.contentType },
+      key,
+      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    });
+  }),
+
+  http.post("/api/attempts/current/answer-sheet/complete", async ({ request }) => {
+    const cand = candidates.find((c) => c.id === getActiveCandidateId());
+    if (!cand) {
+      return HttpResponse.json({ error: "unauthorized", message: "Not authenticated." }, { status: 401 });
+    }
+    const att = attempts.find((a) => a.candidateId === cand.id && !a.submittedAt);
+    if (!att) {
+      return HttpResponse.json({ error: "attempt_closed", message: "Attempt is not active." }, { status: 400 });
+    }
+    const { key } = (await request.json()) as { key: string };
+    const meta = pendingSheetMeta.get(key);
+    const sheet: AnswerSheet = {
+      id: key,
+      filename: meta?.filename || "answer-sheet.pdf",
+      contentType: meta?.contentType || "application/pdf",
+      sizeBytes: meta?.sizeBytes || 0,
+      uploadedAt: new Date().toISOString(),
+      viewUrl: `/api/admin/answer-sheets/${key}/view`,
+      downloadUrl: `/api/admin/answer-sheets/${key}/download`,
+    };
+    att.answerSheet = sheet;
+    return HttpResponse.json(sheet);
   }),
 
   http.post("/api/attempts/current/events", async ({ request }) => {
@@ -448,33 +668,34 @@ export const handlers = [
       return HttpResponse.json({ error: "not_found", message: "No attempt found." }, { status: 404 });
     }
     const body = (await request.json().catch(() => ({}))) as { auto?: boolean };
+    const exam = exams.find((e) => e.id === att.examId) || getPublishedExam();
+
+    if (exam.requireAnswerSheet && !att.answerSheet && !body.auto) {
+      return HttpResponse.json(
+        {
+          error: "answer_sheet_required",
+          message: "Please upload your written answer sheet before submitting the exam.",
+        },
+        { status: 409 }
+      );
+    }
+
     const submittedAt = new Date().toISOString();
     att.submittedAt = submittedAt;
     att.autoSubmitted = Boolean(body.auto);
     const detail = computeSubmissionDetail(att);
-    const exam = exams.find((e) => e.id === att.examId) || getPublishedExam();
 
     cand.status = "submitted";
     cand.attempt = {
       id: att.id,
       startedAt: att.startedAt,
       deadlineAt: att.deadlineAt,
+      uploadDeadlineAt: att.uploadDeadlineAt,
       submittedAt,
       autoSubmitted: att.autoSubmitted,
       score: exam.showScore ? detail.score : null,
       totalMarks: exam.showScore ? detail.totalMarks : undefined,
     };
-
-    activity.unshift({
-      id: `act-${Date.now()}`,
-      actorType: "candidate",
-      actorId: cand.id,
-      action: "attempt.submitted",
-      targetType: "attempt",
-      targetId: att.id,
-      metadata: { name: cand.name, score: detail.score, totalMarks: detail.totalMarks },
-      createdAt: submittedAt,
-    });
 
     return HttpResponse.json({
       submittedAt,
@@ -484,7 +705,6 @@ export const handlers = [
     });
   }),
 
-  // Admin auth
   http.post("/api/admin/login", async ({ request }) => {
     const body = (await request.json()) as { email: string; password: string };
     if (
@@ -560,7 +780,7 @@ export const handlers = [
           ? true
           : c.name.toLowerCase().includes(q) ||
             c.email.toLowerCase().includes(q) ||
-            c.phone.toLowerCase().includes(q)
+            c.phone.toLowerCase().includes(q) || (c.extra?.rollNumber || "").toLowerCase().includes(q)
       )
       .map((c) => ({
         ...sanitizeCandidateForMe(c),
@@ -919,14 +1139,14 @@ export const handlers = [
     const file = fd.get("file");
     const id = `img-${Date.now()}`;
     let contentType = "image/svg+xml";
-    let sizeBytes = ARCHITECTURE_DIAGRAM_SVG.length;
+    let sizeBytes = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\"></svg>".length;
     if (file instanceof File) {
       const buf = await file.arrayBuffer();
       contentType = file.type || "image/png";
       sizeBytes = buf.byteLength;
       uploadedImages.set(id, { contentType, body: buf });
     } else {
-      uploadedImages.set(id, { contentType, body: ARCHITECTURE_DIAGRAM_SVG });
+      uploadedImages.set(id, { contentType, body: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\"></svg>" });
     }
     return HttpResponse.json(
       { id, url: `/api/images/${id}`, contentType, sizeBytes },
@@ -961,7 +1181,7 @@ export const handlers = [
         !q
           ? true
           : s.candidate.name.toLowerCase().includes(q) ||
-            s.candidate.email.toLowerCase().includes(q)
+            s.candidate.email.toLowerCase().includes(q) || (s.candidate.extra?.rollNumber || "").toLowerCase().includes(q)
       )
       .filter((s) => (minScore !== null && minScore !== "" ? s.score >= Number(minScore) : true))
       .filter((s) => (maxScore !== null && maxScore !== "" ? s.score <= Number(maxScore) : true));

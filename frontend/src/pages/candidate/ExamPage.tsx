@@ -1,116 +1,145 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
+  AlertCircle,
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   Cloud,
   CloudOff,
-  Flag,
+  FileUp,
+  Info,
   LayoutGrid,
   Loader2,
+  PenLine,
   Send,
-  ShieldCheck,
-  X,
 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import type {
+  AnswerSheet,
   AnswerValue,
   CurrentAttemptResponse,
   PublicExam,
+  Question,
 } from "@/lib/contract";
 import { cn, formatDurationSeconds, isAnswered } from "@/lib/utils";
 import { QuestionRenderer } from "@/components/QuestionRenderer";
+import { AnswerSheetUploader } from "@/components/AnswerSheetUploader";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
-  SheetContent,
 } from "@/components/ui/dialog";
 
-type SaveState = "idle" | "saving" | "saved" | "offline";
+type SaveState = "idle" | "saving" | "saved" | "offline" | "error";
 
 export function ExamPage() {
   const navigate = useNavigate();
+
+  const [data, setData] = useState<CurrentAttemptResponse | null>(null);
   const [exam, setExam] = useState<PublicExam | null>(null);
-  const [attemptData, setAttemptData] = useState<CurrentAttemptResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [currentIdx, setCurrentIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<string, AnswerValue>>({});
-  const [flagged, setFlagged] = useState<Set<string>>(new Set());
-  const [saveState, setSaveState] = useState<SaveState>("saved");
+  const [flagged, setFlagged] = useState<Record<string, boolean>>({});
+  const [answerSheet, setAnswerSheet] = useState<AnswerSheet | null>(null);
 
-  // Server-synced countdown timer
-  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
-  const [warningBanner, setWarningBanner] = useState<string | null>(null);
-  const [tabNotice, setTabNotice] = useState(false);
+  // currentIdx === displayQuestions.length represents the Answer Sheet upload step
+  const [currentIdx, setCurrentIdx] = useState(0);
+
+  const [saveState, setSaveState] = useState<SaveState>("saved");
+  const [pendingCount, setPendingCount] = useState(0);
+  const [remainingSec, setRemainingSec] = useState<number>(0);
+  const [graceRemainingSec, setGraceRemainingSec] = useState<number>(0);
+  const [inGraceMode, setInGraceMode] = useState(false);
+
+  const [liveNotice, setLiveNotice] = useState("");
+  const [tabWarning, setTabWarning] = useState(false);
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const debounceTimers = useRef<Record<string, number>>({});
-  const pendingSaves = useRef<Record<string, { value: AnswerValue; flagged: boolean }>>({});
+  const skewMsRef = useRef(0);
+  const deadlineMsRef = useRef<number | null>(null);
+  const uploadDeadlineMsRef = useRef<number | null>(null);
+  const requireSheetRef = useRef(false);
+  const warned5MinRef = useRef(false);
+  const warned1MinRef = useRef(false);
+  const graceWarned5MinRef = useRef(false);
+  const graceWarned1MinRef = useRef(false);
   const autoSubmittedRef = useRef(false);
-  const warned5mRef = useRef(false);
-  const warned1mRef = useRef(false);
-  const clockOffsetRef = useRef(0);
-  const headerRef = useRef<HTMLElement | null>(null);
-  const [headerHeight, setHeaderHeight] = useState(0);
-  useEffect(() => {
-    const el = headerRef.current;
-    if (!el) return;
-    const root = document.documentElement;
-    const previous = root.style.scrollPaddingTop;
-    const update = () => {
-      const h = Math.ceil(el.getBoundingClientRect().height);
-      setHeaderHeight(h);
-      root.style.scrollPaddingTop = `${h + 12}px`;
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => {
-      observer.disconnect();
-      root.style.scrollPaddingTop = previous;
-    };
-  }, [loading]);
-  const flaggedRef = useRef<Set<string>>(new Set());
 
-  // Load exam & current attempt
+  const timersRef = useRef<Record<string, number>>({});
+  const queuedRef = useRef<Record<string, AnswerValue>>({});
+
+  // Initial load
   useEffect(() => {
     let active = true;
-    Promise.all([api.getPublicExam(), api.getCurrentAttempt()])
-      .then(([ex, cur]) => {
+    Promise.all([api.getCurrentAttempt(), api.getPublicExam()])
+      .then(([res, pubExam]) => {
         if (!active) return;
-        setExam(ex);
-        setAttemptData(cur);
+        setData(res);
+        setExam(pubExam);
+        setAnswers(res.answers || {});
+        setAnswerSheet(res.answerSheet || null);
 
-        const initialAns: Record<string, AnswerValue> = {};
-        for (const [k, v] of Object.entries(cur.answers || {})) {
-          initialAns[k] =
-            v && typeof v === "object" && !Array.isArray(v) && "value" in v
-              ? (v as { value: AnswerValue }).value
-              : (v as AnswerValue);
+        const initialFlags: Record<string, boolean> = {};
+        for (const qId of res.flagged || []) {
+          initialFlags[qId] = true;
         }
-        setAnswers(initialAns);
-        const initFlags = new Set(cur.flagged || []);
-        flaggedRef.current = initFlags;
-        setFlagged(initFlags);
+        const storedFlags = sessionStorage.getItem(`ep_flags_${res.attempt.id}`);
+        if (storedFlags) {
+          try {
+            Object.assign(initialFlags, JSON.parse(storedFlags));
+          } catch {
+            // ignore
+          }
+        }
+        setFlagged(initialFlags);
 
-        const serverNowMs = new Date(cur.attempt.serverNow).getTime();
-        clockOffsetRef.current = serverNowMs - Date.now();
-        const deadlineMs = new Date(cur.attempt.deadlineAt).getTime();
-        setRemainingSeconds(Math.max(0, Math.floor((deadlineMs - (Date.now() + clockOffsetRef.current)) / 1000)));
+        const serverNow = new Date(res.attempt.serverNow).getTime();
+        skewMsRef.current = serverNow - Date.now();
+
+        const deadlineMs = new Date(res.attempt.deadlineAt).getTime();
+        deadlineMsRef.current = deadlineMs;
+
+        const requireSheet = Boolean(pubExam.requireAnswerSheet);
+        requireSheetRef.current = requireSheet;
+
+        const graceMins = pubExam.answerSheetGraceMinutes ?? 10;
+        const uploadDeadlineMs = res.attempt.uploadDeadlineAt
+          ? new Date(res.attempt.uploadDeadlineAt).getTime()
+          : deadlineMs + graceMins * 60 * 1000;
+        uploadDeadlineMsRef.current = uploadDeadlineMs;
+
+        const mainLeft = Math.max(0, Math.ceil((deadlineMs - serverNow) / 1000));
+        setRemainingSec(mainLeft);
+
+        const nonUploadCount = res.questions.filter((q) => q.type !== "file_upload").length;
+        if (requireSheet && mainLeft <= 0) {
+          setInGraceMode(true);
+          const graceLeft = Math.max(0, Math.ceil((uploadDeadlineMs - serverNow) / 1000));
+          setGraceRemainingSec(graceLeft);
+          setCurrentIdx(nonUploadCount);
+        }
       })
-      .catch(() => {
-        if (active) navigate("/instructions", { replace: true });
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 401) {
+          navigate("/resume", { replace: true });
+        } else if (err instanceof ApiError && err.code === "already_submitted") {
+          navigate("/submitted", { replace: true });
+        } else {
+          setLoadError(err instanceof Error ? err.message : "Unable to load exam attempt.");
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -120,648 +149,967 @@ export function ExamPage() {
     };
   }, [navigate]);
 
-  const performSubmit = useCallback(
-    async (auto = false) => {
+  // Persist flags in sessionStorage
+  useEffect(() => {
+    if (!data) return;
+    try {
+      sessionStorage.setItem(`ep_flags_${data.attempt.id}`, JSON.stringify(flagged));
+    } catch {
+      // ignore
+    }
+  }, [flagged, data]);
+
+  // Flush a single answer to backend
+  const flushAnswer = useCallback(async (questionId: string, val: AnswerValue) => {
+    try {
+      setSaveState("saving");
+      await api.saveAnswer(questionId, { value: val });
+      delete queuedRef.current[questionId];
+      const remaining = Object.keys(queuedRef.current).length;
+      setPendingCount(remaining);
+      setSaveState(remaining > 0 ? "saving" : "saved");
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "attempt_expired") {
+        delete queuedRef.current[questionId];
+        setPendingCount(Object.keys(queuedRef.current).length);
+        setSaveState("saved");
+        return;
+      }
+      if (!navigator.onLine) {
+        setSaveState("offline");
+      } else {
+        setSaveState("error");
+      }
+    }
+  }, []);
+
+  // Flush all queued answers (used on reconnect and before submit)
+  const flushAllQueued = useCallback(async () => {
+    Object.values(timersRef.current).forEach((id) => window.clearTimeout(id));
+    timersRef.current = {};
+    const entries = Object.entries(queuedRef.current);
+    if (entries.length === 0) return;
+    setSaveState("saving");
+    for (const [qId, val] of entries) {
+      await flushAnswer(qId, val);
+    }
+  }, [flushAnswer]);
+
+  // Online / offline listeners
+  useEffect(() => {
+    const onOffline = () => setSaveState("offline");
+    const onOnline = () => {
+      void flushAllQueued();
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [flushAllQueued]);
+
+  const questions: Question[] = useMemo(
+    () => (data?.questions || []).filter((q) => q.type !== "file_upload"),
+    [data?.questions]
+  );
+
+  const handleSubmit = useCallback(
+    async (isAuto = false) => {
       if (submitting) return;
+      if (!isAuto && requireSheetRef.current && !answerSheet) {
+        setSubmitError("Please upload your written answer sheet before submitting.");
+        setReviewOpen(false);
+        setCurrentIdx(questions.length);
+        return;
+      }
+
       setSubmitting(true);
+      setSubmitError(null);
       try {
-        // Flush any queued debounced answers first
-        const pendingEntries = Object.entries(pendingSaves.current);
-        for (const [qId, payload] of pendingEntries) {
-          window.clearTimeout(debounceTimers.current[qId]);
-          await api.saveAnswer(qId, payload).catch(() => {});
-          delete pendingSaves.current[qId];
+        await flushAllQueued();
+        const res = await api.submitAttempt({ auto: isAuto });
+        navigate("/submitted", { replace: true, state: { submission: res } });
+      } catch (err) {
+        if (err instanceof ApiError && err.code === "already_submitted") {
+          navigate("/submitted", { replace: true });
+          return;
         }
-        const res = await api.submitAttempt({ auto });
-        navigate("/submitted", {
-          replace: true,
-          state: {
-            submittedAt: res.submittedAt,
-            score: res.score ?? null,
-            totalMarks: res.totalMarks ?? null,
-            autoSubmitted: auto,
-          },
-        });
-      } catch {
+        if (err instanceof ApiError && err.code === "answer_sheet_required") {
+          setSubmitError(
+            "Your written answer sheet is required before submitting. Please upload it below."
+          );
+          setReviewOpen(false);
+          setCurrentIdx(questions.length);
+          setSubmitting(false);
+          return;
+        }
+        if (isAuto) {
+          navigate("/submitted", { replace: true });
+          return;
+        }
+        setSubmitError(
+          err instanceof ApiError ? err.message : "Failed to submit exam. Please try again."
+        );
         setSubmitting(false);
       }
     },
-    [navigate, submitting]
+    [submitting, answerSheet, questions.length, flushAllQueued, navigate]
   );
 
-  // Countdown tick + 5m/1m warnings + auto-submit at 0
+  // Server-synced countdown timer + Upload Grace Mode transition
   useEffect(() => {
-    if (!attemptData) return;
-    const deadlineMs = new Date(attemptData.attempt.deadlineAt).getTime();
+    if (!data || !deadlineMsRef.current) return;
 
     const tick = () => {
-      const nowSynced = Date.now() + clockOffsetRef.current;
-      const secs = Math.max(0, Math.floor((deadlineMs - nowSynced) / 1000));
-      setRemainingSeconds(secs);
+      const approxServerNow = Date.now() + skewMsRef.current;
+      const mainLeft = Math.max(
+        0,
+        Math.ceil((deadlineMsRef.current! - approxServerNow) / 1000)
+      );
+      setRemainingSec(mainLeft);
 
-      if (secs <= 300 && secs > 60 && !warned5mRef.current) {
-        warned5mRef.current = true;
-        setWarningBanner("5 minutes remaining. Review any flagged or unanswered questions soon.");
+      if (mainLeft > 0) {
+        if (mainLeft <= 300 && !warned5MinRef.current) {
+          warned5MinRef.current = true;
+          setLiveNotice("Five minutes remaining in the assessment.");
+        }
+        if (mainLeft <= 60 && !warned1MinRef.current) {
+          warned1MinRef.current = true;
+          setLiveNotice("One minute remaining in the assessment.");
+        }
+        return;
       }
-      if (secs <= 60 && secs > 0 && !warned1mRef.current) {
-        warned1mRef.current = true;
-        setWarningBanner("Less than 1 minute remaining. Your exam will submit automatically at 00:00.");
-      }
-      if (secs === 0 && !autoSubmittedRef.current) {
+
+      // Main exam time reached 0
+      if (requireSheetRef.current) {
+        if (!inGraceMode) {
+          setInGraceMode(true);
+          setCurrentIdx(questions.length);
+          setReviewOpen(false);
+          setMobileNavOpen(false);
+          setLiveNotice(
+            "Exam time is over. Questions are locked. Upload your answer sheet before the upload grace timer ends."
+          );
+        }
+
+        const graceDeadline = uploadDeadlineMsRef.current ?? deadlineMsRef.current!;
+        const graceLeft = Math.max(0, Math.ceil((graceDeadline - approxServerNow) / 1000));
+        setGraceRemainingSec(graceLeft);
+
+        if (graceLeft <= 300 && graceLeft > 0 && !graceWarned5MinRef.current) {
+          graceWarned5MinRef.current = true;
+          setLiveNotice("Five minutes remaining in the answer sheet upload window.");
+        }
+        if (graceLeft <= 60 && graceLeft > 0 && !graceWarned1MinRef.current) {
+          graceWarned1MinRef.current = true;
+          setLiveNotice("One minute remaining to upload your answer sheet and submit.");
+        }
+        if (graceLeft === 0 && !autoSubmittedRef.current) {
+          autoSubmittedRef.current = true;
+          setLiveNotice("Upload grace period ended. Submitting your assessment now.");
+          void handleSubmit(true);
+        }
+      } else if (!autoSubmittedRef.current) {
         autoSubmittedRef.current = true;
-        performSubmit(true);
+        setLiveNotice("Time is up. Submitting your assessment automatically.");
+        void handleSubmit(true);
       }
     };
 
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [attemptData, performSubmit]);
+  }, [data, inGraceMode, questions.length, handleSubmit]);
 
-  // Tab visibility & fullscreen proctoring events
+  // Tab visibility / blur tracking
   useEffect(() => {
-    if (!attemptData) return;
-    const onVis = () => {
-      const type = document.hidden ? "tab_hidden" : "tab_visible";
-      api.postAttemptEvent({ type, at: new Date().toISOString() }).catch(() => {});
-      if (!document.hidden) {
-        setTabNotice(true);
-      }
+    if (!data) return;
+    let lastEvent = 0;
+
+    const recordSwitch = (type: "tab_hidden") => {
+      const now = Date.now();
+      if (now - lastEvent < 1500) return;
+      lastEvent = now;
+      setTabWarning(true);
+      api.postAttemptEvent({ type }).catch(() => {});
     };
-    const onFs = () => {
-      if (!document.fullscreenElement) {
-        api
-          .postAttemptEvent({ type: "fullscreen_exit", at: new Date().toISOString() })
-          .catch(() => {});
-      }
+
+    const onVisibility = () => {
+      if (document.hidden) recordSwitch("tab_hidden");
     };
-    document.addEventListener("visibilitychange", onVis);
-    document.addEventListener("fullscreenchange", onFs);
+    const onBlur = () => recordSwitch("tab_hidden");
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onBlur);
     return () => {
-      document.removeEventListener("visibilitychange", onVis);
-      document.removeEventListener("fullscreenchange", onFs);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onBlur);
     };
-  }, [attemptData]);
+  }, [data]);
 
-  // Flush offline saves when network returns
-  const flushSave = useCallback(async (qId: string, value: AnswerValue, isFlagged: boolean) => {
-    setSaveState("saving");
-    try {
-      await api.saveAnswer(qId, { value, flagged: isFlagged });
-      delete pendingSaves.current[qId];
-      if (Object.keys(pendingSaves.current).length === 0) {
-        setSaveState("saved");
-      }
-    } catch {
-      pendingSaves.current[qId] = { value, flagged: isFlagged };
-      setSaveState("offline");
+  const requireAnswerSheet = Boolean(exam?.requireAnswerSheet);
+  const isUploadStep = requireAnswerSheet && currentIdx === questions.length;
+  const currentQuestion = !isUploadStep ? questions[currentIdx] : undefined;
+
+  const sectionMap = useMemo(() => {
+    const m = new Map<
+      string,
+      { title: string; description?: string | null; banner?: string | null }
+    >();
+    for (const s of data?.sections || []) {
+      m.set(s.id, { title: s.title, description: s.description, banner: s.banner });
     }
-  }, []);
+    return m;
+  }, [data?.sections]);
 
-  useEffect(() => {
-    const onOnline = () => {
-      for (const [qId, payload] of Object.entries(pendingSaves.current)) {
-        flushSave(qId, payload.value, payload.flagged);
+  // Group questions by section for navigator
+  const groupedSections = useMemo(() => {
+    const groups: {
+      id: string;
+      title: string;
+      items: { q: Question; idx: number }[];
+    }[] = [];
+
+    if (!data?.sections || data.sections.length === 0) {
+      return [
+        {
+          id: "all",
+          title: "Questions",
+          items: questions.map((q, idx) => ({ q, idx })),
+        },
+      ];
+    }
+
+    for (const sec of data.sections) {
+      const items = questions
+        .map((q, idx) => ({ q, idx }))
+        .filter(({ q }) => q.sectionId === sec.id);
+      if (items.length > 0) {
+        groups.push({ id: sec.id, title: sec.title, items });
       }
-    };
-    window.addEventListener("online", onOnline);
-    return () => window.removeEventListener("online", onOnline);
-  }, [flushSave]);
+    }
 
-  function handleAnswerChange(qId: string, nextValue: AnswerValue) {
-    setAnswers((prev) => ({ ...prev, [qId]: nextValue }));
-    pendingSaves.current[qId] = { value: nextValue, flagged: flaggedRef.current.has(qId) };
+    const unsectioned = questions
+      .map((q, idx) => ({ q, idx }))
+      .filter(({ q }) => !q.sectionId || !sectionMap.has(q.sectionId));
+    if (unsectioned.length > 0) {
+      groups.push({ id: "other", title: "Other", items: unsectioned });
+    }
+
+    return groups;
+  }, [data?.sections, questions, sectionMap]);
+
+  const onlineQuestions = useMemo(
+    () => questions.filter((q) => q.type !== "written"),
+    [questions]
+  );
+  const writtenQuestions = useMemo(
+    () => questions.filter((q) => q.type === "written"),
+    [questions]
+  );
+
+  const answeredOnlineCount = useMemo(
+    () => onlineQuestions.filter((q) => isAnswered(answers[q.id])).length,
+    [onlineQuestions, answers]
+  );
+  const unansweredOnlineCount = onlineQuestions.length - answeredOnlineCount;
+  const flaggedCount = useMemo(
+    () => Object.values(flagged).filter(Boolean).length,
+    [flagged]
+  );
+
+  const handleAnswerChange = (question: Question, value: AnswerValue) => {
+    if (inGraceMode || question.type === "written") return;
+    setAnswers((prev) => ({ ...prev, [question.id]: value }));
+    queuedRef.current[question.id] = value;
+    setPendingCount(Object.keys(queuedRef.current).length);
+
+    if (timersRef.current[question.id]) {
+      window.clearTimeout(timersRef.current[question.id]);
+    }
+
+    const isText = question.type === "short_answer" || question.type === "paragraph";
+    const delay = isText ? 600 : 120;
     setSaveState("saving");
-    window.clearTimeout(debounceTimers.current[qId]);
-    debounceTimers.current[qId] = window.setTimeout(() => {
-      flushSave(qId, nextValue, flaggedRef.current.has(qId));
-    }, 800);
-  }
+    timersRef.current[question.id] = window.setTimeout(() => {
+      void flushAnswer(question.id, value);
+    }, delay);
+  };
 
-  function handleToggleFlag(qId: string) {
-    const next = new Set(flaggedRef.current);
-    const nowFlagged = !next.has(qId);
-    if (nowFlagged) next.add(qId);
-    else next.delete(qId);
-    flaggedRef.current = next;
-    setFlagged(next);
-    window.clearTimeout(debounceTimers.current[qId]);
-    const val = answers[qId] ?? null;
-    flushSave(qId, val, nowFlagged);
-  }
+  const toggleFlag = (questionId: string) => {
+    if (inGraceMode) return;
+    setFlagged((prev) => ({ ...prev, [questionId]: !prev[questionId] }));
+  };
 
-  const questions = attemptData?.questions || [];
-  const sectionsById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const s of attemptData?.sections || []) map.set(s.id, s.title);
-    return map;
-  }, [attemptData]);
+  const forceHoursTimer = (exam?.durationMinutes ?? 0) >= 60;
+  const timerState = inGraceMode
+    ? graceRemainingSec <= 60
+      ? "danger"
+      : "warning"
+    : remainingSec <= 60
+    ? "danger"
+    : remainingSec <= 300
+    ? "warning"
+    : "normal";
 
-  const answeredCount = useMemo(
-    () => questions.filter((q) => isAnswered(answers[q.id])).length,
-    [questions, answers]
-  );
+  const activeSection = currentQuestion?.sectionId
+    ? sectionMap.get(currentQuestion.sectionId)
+    : undefined;
 
-  const unansweredQuestions = useMemo(
-    () => questions.map((q, i) => ({ q, i })).filter(({ q }) => !isAnswered(answers[q.id])),
-    [questions, answers]
-  );
+  const canSubmit = !submitting && (!requireAnswerSheet || Boolean(answerSheet));
 
-  const flaggedQuestions = useMemo(
-    () => questions.map((q, i) => ({ q, i })).filter(({ q }) => flagged.has(q.id)),
-    [questions, flagged]
-  );
-
-  const currentQuestion = questions[currentIdx];
-  const progressPct = questions.length > 0 ? Math.round((answeredCount / questions.length) * 100) : 0;
-  const isUrgent = remainingSeconds !== null && remainingSeconds <= 60;
-  const isWarn = remainingSeconds !== null && remainingSeconds <= 300 && remainingSeconds > 60;
-
-  if (loading || !attemptData || !currentQuestion) {
+  function renderNavigator(closeAfter?: boolean) {
     return (
-      <div className="min-h-screen bg-[#FAFAF7] flex items-center justify-center p-6">
-        <div className="flex items-center gap-3 text-sm text-[#4E5468]">
-          <Loader2 className="h-5 w-5 animate-spin text-[#1E2A5A]" />
-          Loading your exam session...
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold uppercase tracking-wider text-[#676D82]">
+            Navigator
+          </span>
+          <span className="text-xs font-medium text-[#4E5468] tabular-nums">
+            {onlineQuestions.length > 0
+              ? `${answeredOnlineCount}/${onlineQuestions.length} MCQ`
+              : `${questions.length} items`}
+          </span>
+        </div>
+
+        <div className="space-y-4">
+          {groupedSections.map((group) => (
+            <div key={group.id}>
+              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[#4E5468]">
+                {group.title}
+              </p>
+              <div className="grid grid-cols-5 gap-1.5">
+                {group.items.map(({ q, idx }) => {
+                  const isCurrent = !isUploadStep && idx === currentIdx;
+                  const isWrittenQ = q.type === "written";
+                  const done = !isWrittenQ && isAnswered(answers[q.id]);
+                  const isFlag = Boolean(flagged[q.id]);
+                  const paperNum = q.number ?? idx + 1;
+
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      disabled={inGraceMode}
+                      onClick={() => {
+                        setCurrentIdx(idx);
+                        if (closeAfter) setMobileNavOpen(false);
+                      }}
+                      aria-label={`Question ${paperNum}${
+                        isWrittenQ ? ", answer on paper" : done ? ", answered" : ", unanswered"
+                      }${isFlag ? ", flagged" : ""}`}
+                      aria-current={isCurrent ? "step" : undefined}
+                      className={cn(
+                        "relative flex h-9 items-center justify-center rounded-lg text-xs font-semibold tabular-nums transition-all cursor-pointer",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B52A8]",
+                        "disabled:opacity-50 disabled:cursor-not-allowed",
+                        isCurrent
+                          ? "bg-[#1E2A5A] text-white shadow-sm ring-2 ring-[#1E2A5A]/20"
+                          : isWrittenQ
+                          ? "bg-[#F7F9FE] text-[#1E2A5A] border border-[#D4DCF3] hover:bg-[#EEF1FA]"
+                          : done
+                          ? "bg-[#ECF8F3] text-[#0B6342] border border-[#BCE5D3] hover:bg-[#DCF2E8]"
+                          : "bg-[#FAFAF7] text-[#4E5468] border border-[#E7E5DE] hover:bg-[#F3F2EC]"
+                      )}
+                    >
+                      {paperNum}
+                      {isFlag && (
+                        <span
+                          className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[#D97706] ring-2 ring-white"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+
+          {requireAnswerSheet && (
+            <div className="pt-2 border-t border-[#EFECE4]">
+              <button
+                type="button"
+                onClick={() => {
+                  setCurrentIdx(questions.length);
+                  if (closeAfter) setMobileNavOpen(false);
+                }}
+                aria-current={isUploadStep ? "step" : undefined}
+                className={cn(
+                  "flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B52A8]",
+                  isUploadStep
+                    ? "border-[#1E2A5A] bg-[#1E2A5A] text-white"
+                    : answerSheet
+                    ? "border-[#BCE5D3] bg-[#ECF8F3] text-[#0B6342] hover:bg-[#DCF2E8]"
+                    : "border-[#D4DCF3] bg-[#F7F9FE] text-[#1E2A5A] hover:bg-[#EEF1FA]"
+                )}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <FileUp className="h-3.5 w-3.5" />
+                  Answer Sheet
+                </span>
+                <span>{answerSheet ? "Uploaded" : "Required"}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Legend */}
+        <div className="pt-3 border-t border-[#EFECE4] grid grid-cols-2 gap-y-1.5 gap-x-2 text-[11px] text-[#676D82]">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-[#1E2A5A]" /> Current
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-[#ECF8F3] border border-[#BCE5D3]" />{" "}
+            Answered
+          </span>
+          {writtenQuestions.length > 0 && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-sm bg-[#F7F9FE] border border-[#D4DCF3]" /> On
+              paper
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#D97706]" /> Flagged ({flaggedCount})
+          </span>
         </div>
       </div>
     );
   }
 
-  const NavigatorGrid = ({ onSelect }: { onSelect?: () => void }) => (
-    <div>
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="text-sm font-semibold text-[#141726]">Question Navigator</h3>
-        <span className="text-xs font-medium text-[#676D82] tabular-nums">
-          {answeredCount} / {questions.length} answered
-        </span>
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#FAFAF7] flex items-center justify-center p-6">
+        <div className="flex items-center gap-3 text-sm text-[#4E5468]">
+          <Loader2 className="h-5 w-5 animate-spin text-[#1E2A5A]" />
+          Loading your assessment...
+        </div>
       </div>
-      <div className="grid grid-cols-5 sm:grid-cols-6 lg:grid-cols-4 gap-2">
-        {questions.map((q, idx) => {
-          const isCurrent = idx === currentIdx;
-          const done = isAnswered(answers[q.id]);
-          const isFlag = flagged.has(q.id);
-          return (
-            <button
-              key={q.id}
-              type="button"
-              onClick={() => {
-                setCurrentIdx(idx);
-                onSelect?.();
-              }}
-              aria-label={`Question ${idx + 1}${done ? ", answered" : ", unanswered"}${isFlag ? ", flagged" : ""}`}
-              aria-current={isCurrent ? "step" : undefined}
-              className={cn(
-                "relative flex h-10 items-center justify-center rounded-xl border text-xs font-semibold tabular-nums transition-all cursor-pointer",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B52A8]",
-                isCurrent
-                  ? "border-[#1E2A5A] bg-[#1E2A5A] text-white shadow-sm"
-                  : done
-                  ? "border-[#BCE5D3] bg-[#ECF8F3] text-[#0B6342] hover:bg-[#DCF2E8]"
-                  : "border-[#E7E5DE] bg-white text-[#4E5468] hover:border-[#C5C1B5] hover:bg-[#FAFAF7]"
-              )}
-            >
-              {idx + 1}
-              {isFlag && (
-                <span
-                  className="absolute -right-1 -top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#A85E08] text-white"
-                  aria-hidden="true"
-                >
-                  <Flag className="h-2 w-2 fill-current" />
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+    );
+  }
 
-      {/* Legend */}
-      <div className="mt-4 pt-3 border-t border-[#EFECE4] grid grid-cols-2 gap-2 text-[11px] text-[#676D82]">
-        <div className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-sm bg-[#1E2A5A]" />
-          Current
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-sm bg-[#ECF8F3] border border-[#BCE5D3]" />
-          Answered
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-sm bg-white border border-[#D4D1C7]" />
-          Unanswered
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#A85E08]" />
-          Flagged ({flagged.size})
+  if (loadError || !data || !exam) {
+    return (
+      <div className="min-h-screen bg-[#FAFAF7] flex items-center justify-center p-6">
+        <div className="card-elevated rounded-2xl p-8 max-w-md text-center">
+          <AlertCircle className="h-8 w-8 text-[#B92B37] mx-auto" />
+          <h1 className="mt-3 text-lg font-semibold">Unable to open exam</h1>
+          <p className="mt-1 text-sm text-[#4E5468]">
+            {loadError || "No active attempt found."}
+          </p>
+          <Button className="mt-5" onClick={() => navigate("/resume")}>
+            Resume session
+          </Button>
         </div>
       </div>
-    </div>
-  );
+    );
+  }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAFAF7] pb-24 lg:pb-12">
-      {/* Sticky Exam Header */}
-      <header ref={headerRef} className="sticky top-0 z-30 border-b border-[#E7E5DE] bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between gap-3 px-3 py-2.5 sm:px-6">
-          <div className="flex flex-1 items-center gap-2.5 min-w-0">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1E2A5A] text-white">
-              <ShieldCheck className="h-4 w-4" />
+    <div className="min-h-screen flex flex-col bg-[#FAFAF7]">
+      {/* Screen-reader live region for timer warnings */}
+      <div className="sr-only" aria-live="assertive" aria-atomic="true">
+        {liveNotice}
+      </div>
+
+      {/* Sticky Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-[#E7E5DE] bg-[#FAFAF7]/95 backdrop-blur-md">
+        <div className="mx-auto flex min-h-14 max-w-6xl items-center justify-between gap-2 px-3 py-2 sm:px-6">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1E2A5A] text-white text-xs font-bold">
+              EP
             </span>
             <div className="min-w-0">
-              <p className="text-sm font-semibold leading-snug text-[#141726] text-balance break-words [overflow-wrap:anywhere]">
-                {exam?.title || "Assessment"}
+              <p className="text-sm font-semibold text-[#141726] leading-snug break-words [overflow-wrap:anywhere]">
+                {exam.title}
               </p>
-              <div
-                aria-live="polite"
-                className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#676D82]"
-              >
-                {saveState === "saving" && (
-                  <>
-                    <Loader2 className="h-3 w-3 animate-spin text-[#1E2A5A]" />
-                    <span>Saving...</span>
-                  </>
-                )}
-                {saveState === "saved" && (
-                  <>
-                    <Cloud className="h-3 w-3 text-[#0F7A52]" />
-                    <span>All changes saved</span>
-                  </>
-                )}
-                {saveState === "offline" && (
-                  <>
-                    <CloudOff className="h-3 w-3 text-[#A85E08]" />
-                    <span className="text-[#8A4D06]">Offline, retrying</span>
-                  </>
-                )}
-              </div>
+              <p className="hidden sm:block text-[11px] text-[#676D82]">
+                {exam.headerLines && exam.headerLines.length > 0
+                  ? exam.headerLines.join(" · ")
+                  : `${answeredOnlineCount} of ${onlineQuestions.length} answered`}
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Timer Pill */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {/* Save status pill */}
+            {!inGraceMode && (
+              <div
+                aria-live="polite"
+                className={cn(
+                  "hidden sm:inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium border",
+                  saveState === "saved" && "border-[#E7E5DE] bg-white text-[#4E5468]",
+                  saveState === "saving" && "border-[#CFD8F2] bg-[#EEF1FA] text-[#1E2A5A]",
+                  saveState === "offline" && "border-[#F6D8A4] bg-[#FEF7EA] text-[#8A4D06]",
+                  saveState === "error" && "border-[#F5C2C7] bg-[#FDF0F1] text-[#9C222D]"
+                )}
+              >
+                {saveState === "saving" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {saveState === "saved" && <Cloud className="h-3.5 w-3.5 text-[#0F7A52]" />}
+                {saveState === "offline" && <CloudOff className="h-3.5 w-3.5" />}
+                {saveState === "error" && <AlertCircle className="h-3.5 w-3.5" />}
+                <span>
+                  {saveState === "saving" && "Saving..."}
+                  {saveState === "saved" && "Saved"}
+                  {saveState === "offline" && `Offline (${pendingCount} queued)`}
+                  {saveState === "error" && "Retry needed"}
+                </span>
+              </div>
+            )}
+
+            {/* Timer */}
             <div
               className={cn(
-                "flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm font-mono font-semibold tabular-nums",
-                isUrgent
-                  ? "border-[#F5C2C7] bg-[#FDF0F1] text-[#9C222D]"
-                  : isWarn
-                  ? "border-[#F6D8A4] bg-[#FEF7EA] text-[#8A4D06]"
-                  : "border-[#E7E5DE] bg-[#FAFAF7] text-[#141726]"
+                "inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 font-mono text-sm font-semibold tabular-nums transition-colors",
+                forceHoursTimer ? "min-w-[6.75rem]" : "min-w-[5.25rem]",
+                timerState === "normal" && "border-[#E7E5DE] bg-white text-[#141726]",
+                timerState === "warning" && "border-[#F6D8A4] bg-[#FEF7EA] text-[#8A4D06]",
+                timerState === "danger" &&
+                  "border-[#F5C2C7] bg-[#FDF0F1] text-[#9C222D] animate-pulse"
               )}
-              aria-label="Time remaining"
+              aria-label={
+                inGraceMode
+                  ? `Upload grace time remaining ${formatDurationSeconds(graceRemainingSec)}`
+                  : `Time remaining ${formatDurationSeconds(remainingSec, forceHoursTimer)}`
+              }
             >
-              <Clock className="h-4 w-4 shrink-0" />
-              <span>{remainingSeconds !== null ? formatDurationSeconds(remainingSeconds) : "--:--"}</span>
+              <Clock className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {inGraceMode
+                  ? formatDurationSeconds(graceRemainingSec)
+                  : formatDurationSeconds(remainingSec, forceHoursTimer)}
+              </span>
             </div>
 
+            {/* Submit button */}
             <Button
               size="sm"
-              variant="primary"
+              variant={inGraceMode || remainingSec <= 300 ? "primary" : "outline"}
+              disabled={inGraceMode ? !canSubmit : false}
+              onClick={() => {
+                if (inGraceMode) {
+                  void handleSubmit(false);
+                } else {
+                  setReviewOpen(true);
+                }
+              }}
               className="hidden sm:inline-flex"
-              onClick={() => setReviewOpen(true)}
             >
-              Review &amp; Submit
+              <Send className="h-3.5 w-3.5" />
+              {inGraceMode ? "Submit Exam" : "Review & Submit"}
             </Button>
           </div>
         </div>
-
-        {/* Thin progress bar */}
-        <div className="h-1 w-full bg-[#EFECE4]" role="progressbar" aria-valuenow={progressPct} aria-valuemin={0} aria-valuemax={100}>
-          <div
-            className="h-full bg-[#1E2A5A] transition-all duration-300"
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
       </header>
 
-      {/* Assertive timer warning banner */}
-      <div aria-live="assertive" className="mx-auto w-full max-w-6xl px-4 sm:px-6">
-        {warningBanner && (
-          <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-[#F6D8A4] bg-[#FEF7EA] px-4 py-3 text-sm text-[#8A4D06]">
-            <div className="flex items-center gap-2.5">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span className="font-medium">{warningBanner}</span>
+      {/* Upload Grace Mode full-width banner */}
+      {inGraceMode && (
+        <div
+          role="alert"
+          className="border-b border-[#F6D8A4] bg-[#FEF7EA] px-4 py-3 text-sm text-[#8A4D06]"
+        >
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#A85E08]" />
+              <p className="font-medium">
+                Exam time is over. Questions are locked. Upload your written answer sheet within{" "}
+                <span className="font-mono font-bold tabular-nums">
+                  {formatDurationSeconds(graceRemainingSec)}
+                </span>{" "}
+                and click Submit Exam.
+              </p>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Offline / Tab switch subtle banners */}
+      {!inGraceMode && (saveState === "offline" || saveState === "error") && (
+        <div className="border-b border-[#F6D8A4] bg-[#FEF7EA] px-4 py-2 text-xs text-[#8A4D06]">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+            <span className="flex items-center gap-2">
+              <CloudOff className="h-3.5 w-3.5 shrink-0" />
+              {saveState === "offline"
+                ? `You appear offline. ${pendingCount} response(s) are queued locally and will sync automatically when you reconnect.`
+                : "A response could not be saved. Click retry to sync now."}
+            </span>
             <button
               type="button"
-              onClick={() => setWarningBanner(null)}
-              aria-label="Dismiss warning"
-              className="rounded-md p-1 hover:bg-[#F6D8A4]/40 cursor-pointer"
+              onClick={() => void flushAllQueued()}
+              className="font-semibold underline underline-offset-2 shrink-0 cursor-pointer"
             >
-              <X className="h-4 w-4" />
+              Retry sync
             </button>
           </div>
-        )}
+        </div>
+      )}
 
-        {tabNotice && (
-          <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-[#D4DCF3] bg-[#EEF1FA] px-4 py-2.5 text-xs text-[#1E2A5A]">
-            <span>Tab switch recorded. Please stay on this tab until you submit.</span>
+      {tabWarning && (
+        <div className="border-b border-[#E7E5DE] bg-[#F3F2EC] px-4 py-2 text-xs text-[#4E5468]">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 text-[#A85E08] shrink-0" />
+              Tab switch recorded. Please keep this assessment window active.
+            </span>
             <button
               type="button"
-              onClick={() => setTabNotice(false)}
-              className="font-semibold underline cursor-pointer"
+              onClick={() => setTabWarning(false)}
+              className="font-medium text-[#141726] hover:underline cursor-pointer shrink-0"
             >
               Dismiss
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Main Content */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-6 sm:px-6">
-        <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
-          {/* Question Card Column */}
-          <div className="lg:col-span-8 space-y-5">
-            <QuestionRenderer
-              question={currentQuestion}
-              index={currentIdx}
-              total={questions.length}
-              sectionTitle={
-                currentQuestion.sectionId ? sectionsById.get(currentQuestion.sectionId) : null
-              }
-              value={answers[currentQuestion.id] ?? null}
-              flagged={flagged.has(currentQuestion.id)}
-              onChange={(val) => handleAnswerChange(currentQuestion.id, val)}
-              onToggleFlag={() => handleToggleFlag(currentQuestion.id)}
-              disabled={submitting}
-            />
+      {/* Main Content + Desktop Sidebar Navigator */}
+      <main className="mx-auto flex w-full max-w-6xl flex-1 gap-6 px-3 py-5 sm:px-6 sm:py-8 pb-24 sm:pb-10">
+        {/* Left: Question Stage or Answer Sheet Upload Stage */}
+        <div className="flex-1 min-w-0 max-w-3xl">
+          {submitError && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start gap-2.5 rounded-xl border border-[#F5C2C7] bg-[#FDF0F1] p-3.5 text-sm text-[#9C222D]"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{submitError}</span>
+            </div>
+          )}
 
-            {/* Desktop Prev / Next Bar */}
-            <div className="hidden lg:flex items-center justify-between pt-1">
+          {/* Section Banner (e.g., Section B instructions) */}
+          {!isUploadStep && activeSection?.banner && (
+            <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-[#D4DCF3] bg-[#F7F9FE] px-4 py-3 text-xs sm:text-sm text-[#1E2A5A]">
+              <Info className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="font-semibold">{activeSection.title}</p>
+                <p className="mt-0.5 text-[#374578]">{activeSection.banner}</p>
+              </div>
+            </div>
+          )}
+
+          {isUploadStep ? (
+            <div className="space-y-4">
+              <AnswerSheetUploader
+                answerSheet={answerSheet}
+                maxBytes={exam.answerSheetMaxBytes}
+                acceptedTypes={exam.answerSheetAccept}
+                disabled={submitting}
+                onUploaded={(sheet) => {
+                  setAnswerSheet(sheet);
+                  setSubmitError(null);
+                }}
+              />
+
+              <div className="card-subtle rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="text-xs sm:text-sm text-[#4E5468]">
+                  {answerSheet ? (
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[#0B6342]">
+                      <CheckCircle2 className="h-4 w-4" />
+                      Answer sheet attached. Ready to submit your assessment.
+                    </span>
+                  ) : (
+                    <span>
+                      Upload your written answer sheet above to enable final submission.
+                    </span>
+                  )}
+                </div>
+                <Button
+                  size="lg"
+                  disabled={!canSubmit}
+                  onClick={() => {
+                    if (inGraceMode) {
+                      void handleSubmit(false);
+                    } else {
+                      setReviewOpen(true);
+                    }
+                  }}
+                  className="w-full sm:w-auto"
+                >
+                  <Send className="h-4 w-4" />
+                  {submitting
+                    ? "Submitting..."
+                    : inGraceMode
+                    ? "Submit Exam Now"
+                    : "Review & Submit"}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            currentQuestion && (
+              <QuestionRenderer
+                question={currentQuestion}
+                index={currentIdx}
+                total={questions.length}
+                sectionTitle={activeSection?.title}
+                value={answers[currentQuestion.id] ?? null}
+                flagged={Boolean(flagged[currentQuestion.id])}
+                onChange={(val) => handleAnswerChange(currentQuestion, val)}
+                onToggleFlag={() => toggleFlag(currentQuestion.id)}
+                disabled={inGraceMode}
+              />
+            )
+          )}
+
+          {/* Desktop prev/next controls */}
+          {!inGraceMode && (
+            <div className="mt-5 hidden sm:flex items-center justify-between gap-3">
               <Button
                 variant="outline"
-                size="md"
-                disabled={currentIdx === 0}
                 onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
+                disabled={currentIdx === 0}
               >
                 <ChevronLeft className="h-4 w-4" />
                 Previous
               </Button>
 
-              <span className="text-xs text-[#676D82] tabular-nums">
-                {answeredCount} of {questions.length} answered ({progressPct}%)
-              </span>
-
-              {currentIdx < questions.length - 1 ? (
-                <Button
-                  variant="primary"
-                  size="md"
-                  onClick={() => setCurrentIdx((i) => Math.min(questions.length - 1, i + 1))}
-                >
-                  Next Question
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-              ) : (
-                <Button variant="success" size="md" onClick={() => setReviewOpen(true)}>
-                  Review &amp; Submit
-                  <Send className="h-4 w-4" />
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {/* Desktop Right Side Navigator */}
-          <aside className="hidden lg:block lg:col-span-4 sticky top-24" style={headerHeight ? { top: headerHeight + 24 } : undefined}>
-            <div className="card-elevated rounded-2xl p-5">
-              <NavigatorGrid />
-              <div className="mt-5 pt-4 border-t border-[#EFECE4]">
-                <Button
-                  variant="primary"
-                  size="md"
-                  className="w-full"
-                  onClick={() => setReviewOpen(true)}
-                >
-                  Review &amp; Submit Exam
-                </Button>
+              <div className="flex items-center gap-2">
+                {!isUploadStep ? (
+                  currentIdx < questions.length - 1 ? (
+                    <Button onClick={() => setCurrentIdx((i) => i + 1)}>
+                      Next question
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  ) : requireAnswerSheet ? (
+                    <Button onClick={() => setCurrentIdx(questions.length)}>
+                      <FileUp className="h-4 w-4" />
+                      Upload Answer Sheet
+                    </Button>
+                  ) : (
+                    <Button onClick={() => setReviewOpen(true)}>
+                      <Send className="h-4 w-4" />
+                      Review & Submit
+                    </Button>
+                  )
+                ) : (
+                  <Button disabled={!canSubmit} onClick={() => setReviewOpen(true)}>
+                    <Send className="h-4 w-4" />
+                    Review & Submit
+                  </Button>
+                )}
               </div>
             </div>
-          </aside>
-        </div>
-      </main>
-
-      {/* Mobile Sticky Bottom Controls */}
-      <nav
-        aria-label="Exam navigation"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-[#E7E5DE] bg-white/95 backdrop-blur-md px-3 py-2.5 lg:hidden"
-      >
-        <div className="mx-auto flex max-w-xl items-center justify-between gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-10 px-3"
-            disabled={currentIdx === 0}
-            onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-          >
-            <ChevronLeft className="h-4 w-4" />
-            Prev
-          </Button>
-
-          <Button
-            variant="secondary"
-            size="sm"
-            className="h-10 px-3.5 tabular-nums"
-            onClick={() => setMobileNavOpen(true)}
-          >
-            <LayoutGrid className="h-4 w-4 text-[#1E2A5A]" />
-            <span>
-              {currentIdx + 1}/{questions.length}
-            </span>
-          </Button>
-
-          {currentIdx < questions.length - 1 ? (
-            <Button
-              variant="primary"
-              size="sm"
-              className="h-10 px-4"
-              onClick={() => setCurrentIdx((i) => Math.min(questions.length - 1, i + 1))}
-            >
-              Next
-              <ChevronRight className="h-4 w-4" />
-            </Button>
-          ) : (
-            <Button
-              variant="success"
-              size="sm"
-              className="h-10 px-4"
-              onClick={() => setReviewOpen(true)}
-            >
-              Review
-              <Send className="h-3.5 w-3.5" />
-            </Button>
           )}
         </div>
-      </nav>
 
-      {/* Mobile Navigator Bottom Sheet */}
-      <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-        <SheetContent side="bottom" className="p-5">
-          <DialogTitle className="sr-only">Question Navigator</DialogTitle>
-          <NavigatorGrid onSelect={() => setMobileNavOpen(false)} />
-          <div className="mt-5 flex gap-2">
-            <Button
-              variant="outline"
-              className="flex-1"
-              onClick={() => setMobileNavOpen(false)}
-            >
-              Close
-            </Button>
+        {/* Right: Desktop Section-Grouped Navigator Sidebar */}
+        <aside className="hidden lg:block w-72 shrink-0">
+          <div className="sticky top-20 card-elevated rounded-2xl p-5 max-h-[calc(100vh-6rem)] overflow-y-auto">
+            {renderNavigator(false)}
+
             <Button
               variant="primary"
-              className="flex-1"
+              className="mt-5 w-full"
+              disabled={inGraceMode ? !canSubmit : false}
+              onClick={() => {
+                if (inGraceMode) {
+                  void handleSubmit(false);
+                } else {
+                  setReviewOpen(true);
+                }
+              }}
+            >
+              <Send className="h-4 w-4" />
+              {inGraceMode ? "Submit Exam" : "Review & Submit"}
+            </Button>
+          </div>
+        </aside>
+      </main>
+
+      {/* Mobile Sticky Bottom Action Bar */}
+      <nav
+        aria-label="Exam navigation"
+        className="fixed bottom-0 inset-x-0 z-30 border-t border-[#E7E5DE] bg-[#FAFAF7]/95 backdrop-blur-md px-3 py-2.5 sm:hidden"
+      >
+        {inGraceMode ? (
+          <Button
+            className="w-full"
+            size="lg"
+            disabled={!canSubmit}
+            onClick={() => void handleSubmit(false)}
+          >
+            <Send className="h-4 w-4" />
+            {submitting
+              ? "Submitting..."
+              : answerSheet
+              ? "Submit Exam Now"
+              : "Upload Answer Sheet First"}
+          </Button>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={currentIdx === 0}
+              onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
+            >
+              <ChevronLeft className="h-4 w-4" />
+              Prev
+            </Button>
+
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E7E5DE] bg-white px-3 py-2 text-xs font-semibold text-[#141726] tabular-nums cursor-pointer"
+            >
+              <LayoutGrid className="h-3.5 w-3.5 text-[#1E2A5A]" />
+              {isUploadStep
+                ? "Answer Sheet"
+                : `Q${currentQuestion?.number ?? currentIdx + 1}/${questions.length}`}
+              {saveState === "saving" && (
+                <Loader2 className="h-3 w-3 animate-spin text-[#1E2A5A]" />
+              )}
+              {saveState === "saved" && <Check className="h-3 w-3 text-[#0F7A52]" />}
+            </button>
+
+            {!isUploadStep && currentIdx < questions.length - 1 ? (
+              <Button size="sm" onClick={() => setCurrentIdx((i) => i + 1)}>
+                Next
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            ) : !isUploadStep && requireAnswerSheet ? (
+              <Button size="sm" onClick={() => setCurrentIdx(questions.length)}>
+                <FileUp className="h-3.5 w-3.5" />
+                Upload
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                disabled={isUploadStep && !canSubmit}
+                onClick={() => setReviewOpen(true)}
+              >
+                <Send className="h-3.5 w-3.5" />
+                Submit
+              </Button>
+            )}
+          </div>
+        )}
+      </nav>
+
+      {/* Mobile Question Navigator Drawer */}
+      <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+        <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
+          <div>
+            <DialogTitle>Question Navigator</DialogTitle>
+            <DialogDescription>
+              {answeredOnlineCount} of {onlineQuestions.length} MCQ answered
+              {writtenQuestions.length > 0
+                ? ` · ${writtenQuestions.length} written on paper`
+                : ""}
+              {flaggedCount > 0 ? ` · ${flaggedCount} flagged` : ""}
+            </DialogDescription>
+          </div>
+          <div className="mt-4">{renderNavigator(true)}</div>
+          <div className="mt-5">
+            <Button
+              className="w-full"
               onClick={() => {
                 setMobileNavOpen(false);
                 setReviewOpen(true);
               }}
             >
-              Review &amp; Submit
+              <Send className="h-4 w-4" />
+              Review & Submit Exam
             </Button>
           </div>
-        </SheetContent>
+        </DialogContent>
       </Dialog>
 
-      {/* Review Before Submit Sheet */}
+      {/* Review & Submit Confirmation Modal */}
       <Dialog open={reviewOpen} onOpenChange={setReviewOpen}>
-        <SheetContent side="right" className="p-6 max-w-lg">
-          <div className="flex items-center justify-between pb-4 border-b border-[#EFECE4]">
-            <div>
-              <DialogTitle>Review before submitting</DialogTitle>
-              <DialogDescription>
-                Check any unanswered or flagged questions before final submission.
-              </DialogDescription>
-            </div>
-            <button
-              type="button"
-              onClick={() => setReviewOpen(false)}
-              aria-label="Close review"
-              className="rounded-lg p-1.5 text-[#676D82] hover:bg-[#F3F2EC] cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
+        <DialogContent className="max-w-md">
+          <div>
+            <DialogTitle>Ready to submit your assessment?</DialogTitle>
+            <DialogDescription>
+              Once submitted, your answers are locked and cannot be edited.
+            </DialogDescription>
           </div>
 
-          <div className="mt-5 grid grid-cols-3 gap-3">
+          <div className="mt-4 grid grid-cols-3 gap-2.5">
             <div className="rounded-xl border border-[#BCE5D3] bg-[#ECF8F3] p-3 text-center">
-              <p className="text-xl font-bold text-[#0B6342] tabular-nums">{answeredCount}</p>
-              <p className="text-[11px] font-medium text-[#0B6342]">Answered</p>
+              <p className="text-xl font-bold text-[#0B6342] tabular-nums">
+                {answeredOnlineCount}
+              </p>
+              <p className="text-[11px] font-medium text-[#0B6342]">MCQ Answered</p>
             </div>
             <div className="rounded-xl border border-[#E7E5DE] bg-[#FAFAF7] p-3 text-center">
               <p className="text-xl font-bold text-[#141726] tabular-nums">
-                {unansweredQuestions.length}
+                {unansweredOnlineCount}
               </p>
-              <p className="text-[11px] font-medium text-[#4E5468]">Unanswered</p>
+              <p className="text-[11px] font-medium text-[#4E5468]">MCQ Blank</p>
             </div>
             <div className="rounded-xl border border-[#F6D8A4] bg-[#FEF7EA] p-3 text-center">
-              <p className="text-xl font-bold text-[#8A4D06] tabular-nums">
-                {flaggedQuestions.length}
-              </p>
+              <p className="text-xl font-bold text-[#8A4D06] tabular-nums">{flaggedCount}</p>
               <p className="text-[11px] font-medium text-[#8A4D06]">Flagged</p>
             </div>
           </div>
 
-          {flaggedQuestions.length > 0 && (
-            <div className="mt-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8A4D06] mb-2">
-                Flagged for review
-              </h3>
-              <div className="space-y-2">
-                {flaggedQuestions.map(({ q, i }) => (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => {
-                      setCurrentIdx(i);
-                      setReviewOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#F6D8A4] bg-[#FEF7EA]/60 px-3.5 py-2.5 text-left text-sm hover:bg-[#FEF7EA] cursor-pointer"
-                  >
-                    <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] font-medium text-[#141726]">
-                      Q{i + 1}. {q.prompt}
-                    </span>
-                    <span className="text-xs font-semibold text-[#1E2A5A] shrink-0">Jump</span>
-                  </button>
-                ))}
-              </div>
+          {writtenQuestions.length > 0 && (
+            <div className="mt-3 rounded-xl border border-[#D4DCF3] bg-[#F7F9FE] p-3 text-xs text-[#1E2A5A] flex items-center gap-2">
+              <PenLine className="h-4 w-4 shrink-0" />
+              <span>
+                {writtenQuestions.length} written questions (Sections B to E) are answered on paper.
+              </span>
             </div>
           )}
 
-          {unansweredQuestions.length > 0 && (
-            <div className="mt-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#676D82] mb-2">
-                Unanswered questions
-              </h3>
-              <div className="space-y-2">
-                {unansweredQuestions.map(({ q, i }) => (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => {
-                      setCurrentIdx(i);
-                      setReviewOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#E7E5DE] bg-white px-3.5 py-2.5 text-left text-sm hover:bg-[#FAFAF7] cursor-pointer"
-                  >
-                    <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[#141726]">
-                      Q{i + 1}. {q.prompt}
-                    </span>
-                    <span className="text-xs font-semibold text-[#1E2A5A] shrink-0">Answer</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {unansweredQuestions.length === 0 && flaggedQuestions.length === 0 && (
-            <div className="mt-6 rounded-xl border border-[#BCE5D3] bg-[#ECF8F3] p-4 flex items-center gap-3 text-sm text-[#0B6342]">
-              <CheckCircle2 className="h-5 w-5 shrink-0" />
-              <span>Every question is answered and nothing is flagged. Ready to submit!</span>
-            </div>
-          )}
-
-          <div className="mt-8 pt-4 border-t border-[#EFECE4] flex items-center justify-end gap-3">
-            <Button variant="outline" onClick={() => setReviewOpen(false)}>
-              Back to Exam
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                setReviewOpen(false);
-                setConfirmSubmitOpen(true);
-              }}
+          {requireAnswerSheet && (
+            <div
+              className={cn(
+                "mt-2 rounded-xl border p-3 text-xs flex items-center justify-between gap-2",
+                answerSheet
+                  ? "border-[#BCE5D3] bg-[#ECF8F3] text-[#0B6342]"
+                  : "border-[#F5C2C7] bg-[#FDF0F1] text-[#9C222D]"
+              )}
             >
-              Submit Assessment
-            </Button>
-          </div>
-        </SheetContent>
-      </Dialog>
-
-      {/* Final Submit Confirmation Dialog */}
-      <Dialog open={confirmSubmitOpen} onOpenChange={setConfirmSubmitOpen}>
-        <DialogContent>
-          <DialogTitle>Submit your assessment?</DialogTitle>
-          <DialogDescription>
-            Once submitted, you cannot edit your answers. You have answered{" "}
-            <span className="font-semibold text-[#141726]">
-              {answeredCount} of {questions.length}
-            </span>{" "}
-            questions.
-          </DialogDescription>
-          {unansweredQuestions.length > 0 && (
-            <div className="mt-4 rounded-xl border border-[#F6D8A4] bg-[#FEF7EA] p-3 text-xs text-[#8A4D06]">
-              {unansweredQuestions.length} question(s) are still unanswered.
+              <span className="font-medium break-words [overflow-wrap:anywhere]">
+                {answerSheet
+                  ? `Answer sheet uploaded: ${answerSheet.filename}`
+                  : "Answer sheet not uploaded yet (required)."}
+              </span>
+              {!answerSheet && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="bg-white shrink-0"
+                  onClick={() => {
+                    setReviewOpen(false);
+                    setCurrentIdx(questions.length);
+                  }}
+                >
+                  Upload now
+                </Button>
+              )}
             </div>
           )}
-          <div className="mt-6 flex items-center justify-end gap-3">
+
+          {unansweredOnlineCount > 0 && (
+            <p className="mt-2 rounded-xl border border-[#F6D8A4] bg-[#FEF7EA] p-3 text-xs text-[#8A4D06]">
+              You still have {unansweredOnlineCount} unanswered MCQ{" "}
+              {unansweredOnlineCount === 1 ? "question" : "questions"}. You can go back to complete
+              them or submit as is.
+            </p>
+          )}
+
+          {submitError && (
+            <p
+              role="alert"
+              className="mt-2 rounded-xl border border-[#F5C2C7] bg-[#FDF0F1] p-3 text-xs text-[#9C222D]"
+            >
+              {submitError}
+            </p>
+          )}
+
+          <div className="mt-5 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
             <Button
               variant="outline"
+              onClick={() => setReviewOpen(false)}
               disabled={submitting}
-              onClick={() => setConfirmSubmitOpen(false)}
             >
-              Keep editing
+              Keep reviewing
             </Button>
-            <Button
-              variant="primary"
-              disabled={submitting}
-              onClick={() => performSubmit(false)}
-            >
+            <Button onClick={() => void handleSubmit(false)} disabled={!canSubmit}>
               {submitting ? "Submitting..." : "Confirm & Submit"}
             </Button>
           </div>

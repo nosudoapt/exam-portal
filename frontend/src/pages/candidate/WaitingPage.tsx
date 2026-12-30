@@ -88,13 +88,12 @@ export function WaitingPage() {
   }
 
   const resolvedCode = accessCode || getStoredAccessCode(candidate?.id);
+  const rollNumber = candidate?.extra?.rollNumber;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAF7]">
       <BrandHeader
-        rightSlot={
-          candidate ? <StatusBadge status={candidate.status} /> : null
-        }
+        rightSlot={candidate ? <StatusBadge status={candidate.status} /> : null}
       />
 
       <main className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center px-4 py-8 sm:px-6">
@@ -106,7 +105,6 @@ export function WaitingPage() {
           </div>
         ) : (
           <div className="card-elevated rounded-2xl p-6 sm:p-8">
-            {/* Status Emblem */}
             <div className="flex flex-col items-center text-center">
               {candidate.status === "pending" && (
                 <>
@@ -123,8 +121,9 @@ export function WaitingPage() {
                     We&apos;ll approve you shortly
                   </h1>
                   <p className="mt-2 text-sm text-[#4E5468] max-w-sm leading-relaxed">
-                    Thank you, <span className="font-medium text-[#141726]">{candidate.name}</span>.
-                    An administrator is reviewing your registration. This screen will unlock
+                    Thank you,{" "}
+                    <span className="font-medium text-[#141726]">{candidate.name}</span>. An
+                    administrator is reviewing your registration. This screen will unlock
                     automatically as soon as you are approved.
                   </p>
                 </>
@@ -170,9 +169,17 @@ export function WaitingPage() {
                   </Button>
                 </>
               )}
+
+              {rollNumber && (
+                <div className="mt-4 inline-flex items-center gap-2 rounded-full border border-[#E7E5DE] bg-[#FAFAF7] px-3.5 py-1 text-xs font-medium text-[#4E5468]">
+                  <span>Roll number:</span>
+                  <span className="font-mono font-semibold text-[#141726] break-all">
+                    {rollNumber}
+                  </span>
+                </div>
+              )}
             </div>
 
-            {/* Prominent Access Code Card */}
             {resolvedCode && candidate.status !== "rejected" && (
               <div className="mt-7 rounded-2xl border border-[#D4DCF3] bg-[#F7F9FE] p-4 sm:p-5">
                 <div className="flex items-center justify-between gap-2">
@@ -206,14 +213,16 @@ export function WaitingPage() {
                   <Smartphone className="h-4 w-4 shrink-0 text-[#1E2A5A] mt-0.5" />
                   <span>
                     Save this code now. For security it is only displayed here; you will need it
-                    along with <span className="font-medium text-[#141726] [overflow-wrap:anywhere]">{candidate.email}</span>{" "}
+                    along with{" "}
+                    <span className="font-medium text-[#141726] [overflow-wrap:anywhere]">
+                      {candidate.email}
+                    </span>{" "}
                     if you resume on another device.
                   </span>
                 </p>
               </div>
             )}
 
-            {/* Candidate details & live poll footer */}
             <div className="mt-6 pt-4 border-t border-[#EFECE4] flex flex-wrap items-center justify-between gap-2 text-xs text-[#676D82]">
               <span className="min-w-0 break-all">{candidate.email}</span>
               <span aria-live="polite" className="tabular-nums sm:text-right">

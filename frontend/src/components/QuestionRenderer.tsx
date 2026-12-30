@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Flag, Maximize2, X } from "lucide-react";
-import type { AnswerValue, Question } from "@/lib/contract";
+import { Check, Flag, Maximize2, PenLine, X } from "lucide-react";
+import type { AnswerValue, Question, QuestionPart } from "@/lib/contract";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import {
@@ -26,6 +26,29 @@ interface QuestionRendererProps {
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+function WrittenPartsList({ parts }: { parts: QuestionPart[] }) {
+  return (
+    <div className="space-y-3">
+      {parts.map((part, i) => (
+        <div
+          key={`${part.label}-${i}`}
+          className="grid grid-cols-[auto_1fr] items-baseline gap-x-2.5 text-[15px] sm:text-base leading-relaxed text-[#141726]"
+        >
+          <span className="font-semibold text-[#1E2A5A] tabular-nums">{part.label}</span>
+          <div className="min-w-0 break-words [overflow-wrap:anywhere]">
+            <span>{part.text}</span>
+            {typeof part.marks === "number" && (
+              <span className="ml-2 inline-flex items-center rounded-md bg-[#F3F2EC] px-1.5 py-0.5 text-[11px] font-medium text-[#4E5468] tabular-nums align-middle">
+                {part.marks} {part.marks === 1 ? "mark" : "marks"}
+              </span>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function QuestionRenderer({
   question,
   index,
@@ -50,6 +73,8 @@ export function QuestionRenderer({
 
   const stringVal = typeof value === "string" ? value : "";
   const arrayVal = Array.isArray(value) ? value : [];
+  const paperNum = question.number ?? index + 1;
+  const isWritten = question.type === "written";
 
   function toggleCheckbox(optionId: string) {
     if (disabled) return;
@@ -66,8 +91,8 @@ export function QuestionRenderer({
       {/* Top metadata row */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-2 pb-4 border-b border-[#EFECE4] sm:gap-x-3">
         <div className="contents sm:flex sm:flex-1 sm:min-w-0 sm:flex-wrap sm:items-center sm:gap-2">
-          <span className="order-1 inline-flex shrink-0 items-center rounded-lg bg-[#EEF1FA] px-2 sm:px-2.5 py-1 text-xs font-semibold text-[#1E2A5A] tabular-nums">
-            Question {index + 1} of {total}
+          <span className="order-1 inline-flex shrink-0 items-center rounded-lg bg-[#EEF1FA] px-2.5 py-1 text-xs font-semibold text-[#1E2A5A] tabular-nums">
+            Q{paperNum} <span className="ml-1 font-normal text-[#4E5468]">of {total}</span>
           </span>
           {sectionTitle && (
             <span className="order-3 basis-full sm:order-2 sm:basis-auto min-w-0 text-xs font-medium leading-relaxed text-[#676D82] break-words [overflow-wrap:anywhere]">
@@ -80,10 +105,17 @@ export function QuestionRenderer({
           <span className="rounded-lg bg-[#F3F2EC] px-2 sm:px-2.5 py-1 text-xs font-medium text-[#4E5468] tabular-nums">
             {question.marks} {question.marks === 1 ? "mark" : "marks"}
           </span>
-          {question.required && (
-            <span className="rounded-lg bg-[#FDF0F1] px-2 py-1 text-[11px] font-medium text-[#9C222D]">
-              Required
+          {isWritten ? (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-[#D4DCF3] bg-[#F7F9FE] px-2 py-1 text-[11px] font-medium text-[#1E2A5A]">
+              <PenLine className="h-3 w-3" aria-hidden="true" />
+              Answer on paper
             </span>
+          ) : (
+            question.required && (
+              <span className="rounded-lg bg-[#FDF0F1] px-2 py-1 text-[11px] font-medium text-[#9C222D]">
+                Required
+              </span>
+            )
           )}
           <button
             type="button"
@@ -104,15 +136,47 @@ export function QuestionRenderer({
         </div>
       </div>
 
-      {/* Prompt */}
-      <div className="mt-5">
-        <h2 className="text-lg sm:text-xl font-semibold leading-snug text-[#141726]">
-          {question.prompt}
-        </h2>
+      {/* Prompt & Written Parts */}
+      <div className="mt-5 space-y-4">
+        {question.prompt && (
+          <h2 className="text-[17px] sm:text-xl font-semibold leading-relaxed text-[#141726]">
+            {question.prompt}
+          </h2>
+        )}
         {question.helpText && (
-          <p className="mt-2 text-sm text-[#4E5468] leading-relaxed">{question.helpText}</p>
+          <p className="text-sm text-[#4E5468] leading-relaxed">{question.helpText}</p>
+        )}
+
+        {isWritten && question.parts && question.parts.length > 0 && (
+          <WrittenPartsList parts={question.parts} />
         )}
       </div>
+
+      {/* OR Alternatives for Written Questions */}
+      {isWritten && question.alternatives && question.alternatives.length > 0 && (
+        <div className="mt-6 space-y-5">
+          {question.alternatives.map((alt, altIdx) => (
+            <div key={altIdx}>
+              <div className="flex items-center gap-3 my-4" role="separator" aria-label="OR alternative">
+                <span className="h-px flex-1 bg-[#E7E5DE]" />
+                <span className="rounded-full border border-[#D4DCF3] bg-[#EEF1FA] px-3 py-0.5 text-xs font-bold tracking-wider text-[#1E2A5A]">
+                  OR
+                </span>
+                <span className="h-px flex-1 bg-[#E7E5DE]" />
+              </div>
+
+              <div className="rounded-2xl border border-[#E7E5DE] bg-[#FAFAF7] p-4 sm:p-5 space-y-3">
+                {alt.prompt && (
+                  <p className="text-[15px] sm:text-base font-medium leading-relaxed text-[#141726]">
+                    {alt.prompt}
+                  </p>
+                )}
+                {alt.parts && alt.parts.length > 0 && <WrittenPartsList parts={alt.parts} />}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Question Image */}
       {question.imageUrl && (
@@ -138,218 +202,226 @@ export function QuestionRenderer({
         </div>
       )}
 
-      {/* Answer Controls */}
-      <div className="mt-6">
-        {question.type === "multiple_choice" && (
-          <div role="radiogroup" aria-label={question.prompt} className="space-y-2.5">
-            {(question.options || []).map((opt, optIdx) => {
-              const selected = stringVal === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  disabled={disabled}
-                  onClick={() => onChange(opt.id)}
-                  className={cn(
-                    "group flex w-full items-start gap-3.5 rounded-xl border p-4 text-left transition-all duration-150 cursor-pointer",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B52A8] focus-visible:ring-offset-2",
-                    selected
-                      ? "border-[#1E2A5A] bg-[#EEF1FA]/70 shadow-[0_0_0_1px_#1E2A5A]"
-                      : "border-[#E7E5DE] bg-white hover:border-[#C5C1B5] hover:bg-[#FAFAF7]"
-                  )}
-                >
-                  <span
+      {/* Answer Controls (omitted for written on-paper questions) */}
+      {!isWritten && (
+        <div className="mt-6">
+          {question.type === "multiple_choice" && (
+            <div role="radiogroup" aria-label={question.prompt} className="space-y-2.5">
+              {(question.options || []).map((opt, optIdx) => {
+                const selected = stringVal === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={disabled}
+                    onClick={() => onChange(opt.id)}
                     className={cn(
-                      "mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-semibold transition-colors",
+                      "group flex w-full items-start gap-3.5 rounded-xl border p-4 text-left transition-all duration-150 cursor-pointer",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B52A8] focus-visible:ring-offset-2",
+                      "disabled:cursor-not-allowed disabled:opacity-75",
                       selected
-                        ? "bg-[#1E2A5A] text-white"
-                        : "bg-[#F3F2EC] text-[#4E5468] group-hover:bg-[#E7E5DE]"
+                        ? "border-[#1E2A5A] bg-[#EEF1FA]/70 shadow-[0_0_0_1px_#1E2A5A]"
+                        : "border-[#E7E5DE] bg-white hover:border-[#C5C1B5] hover:bg-[#FAFAF7]"
                     )}
                   >
-                    {LETTERS[optIdx] || optIdx + 1}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <span className="block text-sm sm:text-[15px] font-medium text-[#141726] leading-snug">
-                      {opt.label}
+                    <span
+                      className={cn(
+                        "mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-semibold transition-colors",
+                        selected
+                          ? "bg-[#1E2A5A] text-white"
+                          : "bg-[#F3F2EC] text-[#4E5468] group-hover:bg-[#E7E5DE]"
+                      )}
+                    >
+                      {LETTERS[optIdx] || optIdx + 1}
                     </span>
-                    {opt.imageUrl && (
-                      <img
-                        src={opt.imageUrl}
-                        alt={opt.label}
-                        className="mt-2.5 max-h-36 rounded-lg border border-[#E7E5DE] object-contain"
-                      />
-                    )}
-                  </div>
-                  <span
-                    className={cn(
-                      "mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors",
-                      selected ? "border-[#1E2A5A] bg-[#1E2A5A]" : "border-[#C6C2B6]"
-                    )}
-                    aria-hidden="true"
-                  >
-                    {selected && <span className="h-2 w-2 rounded-full bg-white" />}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+                    <div className="min-w-0 flex-1">
+                      <span className="block text-sm sm:text-[15px] font-medium text-[#141726] leading-relaxed break-words [overflow-wrap:anywhere]">
+                        {opt.label}
+                      </span>
+                      {opt.imageUrl && (
+                        <img
+                          src={opt.imageUrl}
+                          alt={opt.label}
+                          className="mt-2.5 max-h-36 rounded-lg border border-[#E7E5DE] object-contain"
+                        />
+                      )}
+                    </div>
+                    <span
+                      className={cn(
+                        "mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors",
+                        selected ? "border-[#1E2A5A] bg-[#1E2A5A]" : "border-[#C6C2B6]"
+                      )}
+                      aria-hidden="true"
+                    >
+                      {selected && <span className="h-2 w-2 rounded-full bg-white" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-        {question.type === "checkboxes" && (
-          <div role="group" aria-label={question.prompt} className="space-y-2.5">
-            <p className="text-xs font-medium text-[#676D82] mb-2">
-              Select all that apply.
-            </p>
-            {(question.options || []).map((opt) => {
-              const checked = arrayVal.includes(opt.id);
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="checkbox"
-                  aria-checked={checked}
-                  disabled={disabled}
-                  onClick={() => toggleCheckbox(opt.id)}
-                  className={cn(
-                    "flex w-full items-start gap-3.5 rounded-xl border p-4 text-left transition-all duration-150 cursor-pointer",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B52A8] focus-visible:ring-offset-2",
-                    checked
-                      ? "border-[#1E2A5A] bg-[#EEF1FA]/70 shadow-[0_0_0_1px_#1E2A5A]"
-                      : "border-[#E7E5DE] bg-white hover:border-[#C5C1B5] hover:bg-[#FAFAF7]"
-                  )}
-                >
-                  <span
+          {question.type === "checkboxes" && (
+            <div role="group" aria-label={question.prompt} className="space-y-2.5">
+              <p className="text-xs font-medium text-[#676D82] mb-2">Select all that apply.</p>
+              {(question.options || []).map((opt) => {
+                const checked = arrayVal.includes(opt.id);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={checked}
+                    disabled={disabled}
+                    onClick={() => toggleCheckbox(opt.id)}
                     className={cn(
-                      "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors",
+                      "flex w-full items-start gap-3.5 rounded-xl border p-4 text-left transition-all duration-150 cursor-pointer",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B52A8] focus-visible:ring-offset-2",
+                      "disabled:cursor-not-allowed disabled:opacity-75",
                       checked
-                        ? "border-[#1E2A5A] bg-[#1E2A5A] text-white"
-                        : "border-[#C6C2B6] bg-white"
+                        ? "border-[#1E2A5A] bg-[#EEF1FA]/70 shadow-[0_0_0_1px_#1E2A5A]"
+                        : "border-[#E7E5DE] bg-white hover:border-[#C5C1B5] hover:bg-[#FAFAF7]"
                     )}
-                    aria-hidden="true"
                   >
-                    {checked && <Check className="h-3.5 w-3.5 stroke-[2.5]" />}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <span className="block text-sm sm:text-[15px] font-medium text-[#141726] leading-snug">
-                      {opt.label}
+                    <span
+                      className={cn(
+                        "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors",
+                        checked
+                          ? "border-[#1E2A5A] bg-[#1E2A5A] text-white"
+                          : "border-[#C6C2B6] bg-white"
+                      )}
+                      aria-hidden="true"
+                    >
+                      {checked && <Check className="h-3.5 w-3.5 stroke-[2.5]" />}
                     </span>
-                    {opt.imageUrl && (
-                      <img
-                        src={opt.imageUrl}
-                        alt={opt.label}
-                        className="mt-2.5 max-h-36 rounded-lg border border-[#E7E5DE] object-contain"
-                      />
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
+                    <div className="min-w-0 flex-1">
+                      <span className="block text-sm sm:text-[15px] font-medium text-[#141726] leading-relaxed break-words [overflow-wrap:anywhere]">
+                        {opt.label}
+                      </span>
+                      {opt.imageUrl && (
+                        <img
+                          src={opt.imageUrl}
+                          alt={opt.label}
+                          className="mt-2.5 max-h-36 rounded-lg border border-[#E7E5DE] object-contain"
+                        />
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-        {question.type === "dropdown" && (
-          <div className="max-w-md">
-            <label htmlFor={`dd-${question.id}`} className="block text-xs font-medium text-[#4E5468] mb-2">
-              Choose one option
-            </label>
-            <Select
-              value={stringVal || undefined}
-              onValueChange={(val) => onChange(val)}
-              disabled={disabled}
+          {question.type === "dropdown" && (
+            <div className="max-w-md">
+              <label
+                htmlFor={`dd-${question.id}`}
+                className="block text-xs font-medium text-[#4E5468] mb-2"
+              >
+                Choose one option
+              </label>
+              <Select
+                value={stringVal || undefined}
+                onValueChange={(val) => onChange(val)}
+                disabled={disabled}
+              >
+                <SelectTrigger id={`dd-${question.id}`} className="h-12 text-sm">
+                  <SelectValue placeholder="Select an answer..." />
+                </SelectTrigger>
+                <SelectContent>
+                  {(question.options || []).map((opt) => (
+                    <SelectItem key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
+          {question.type === "true_false" && (
+            <div
+              role="radiogroup"
+              aria-label={question.prompt}
+              className="grid grid-cols-2 gap-3 max-w-md"
             >
-              <SelectTrigger id={`dd-${question.id}`} className="h-12 text-sm">
-                <SelectValue placeholder="Select an answer..." />
-              </SelectTrigger>
-              <SelectContent>
-                {(question.options || []).map((opt) => (
-                  <SelectItem key={opt.id} value={opt.id}>
+              {[
+                { id: "true", label: "True" },
+                { id: "false", label: "False" },
+              ].map((opt) => {
+                const selected = stringVal === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={disabled}
+                    onClick={() => onChange(opt.id)}
+                    className={cn(
+                      "flex items-center justify-center gap-2.5 rounded-xl border px-5 py-4 text-sm font-semibold transition-all cursor-pointer",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B52A8] focus-visible:ring-offset-2",
+                      "disabled:cursor-not-allowed disabled:opacity-75",
+                      selected
+                        ? "border-[#1E2A5A] bg-[#1E2A5A] text-white shadow-sm"
+                        : "border-[#E7E5DE] bg-white text-[#141726] hover:border-[#C5C1B5] hover:bg-[#FAFAF7]"
+                    )}
+                  >
+                    {selected && <Check className="h-4 w-4" />}
                     {opt.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        )}
-
-        {question.type === "true_false" && (
-          <div role="radiogroup" aria-label={question.prompt} className="grid grid-cols-2 gap-3 max-w-md">
-            {[
-              { id: "true", label: "True" },
-              { id: "false", label: "False" },
-            ].map((opt) => {
-              const selected = stringVal === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  disabled={disabled}
-                  onClick={() => onChange(opt.id)}
-                  className={cn(
-                    "flex items-center justify-center gap-2.5 rounded-xl border px-5 py-4 text-sm font-semibold transition-all cursor-pointer",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B52A8] focus-visible:ring-offset-2",
-                    selected
-                      ? "border-[#1E2A5A] bg-[#1E2A5A] text-white shadow-sm"
-                      : "border-[#E7E5DE] bg-white text-[#141726] hover:border-[#C5C1B5] hover:bg-[#FAFAF7]"
-                  )}
-                >
-                  {selected && <Check className="h-4 w-4" />}
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {question.type === "short_answer" && (
-          <div className="max-w-xl">
-            <label htmlFor={`sa-${question.id}`} className="sr-only">
-              Your short answer
-            </label>
-            <Input
-              id={`sa-${question.id}`}
-              value={stringVal}
-              disabled={disabled}
-              onChange={(e) => onChange(e.target.value)}
-              placeholder="Type your concise answer here..."
-              className="h-12 text-[15px]"
-              maxLength={240}
-            />
-            <div className="mt-1.5 flex justify-end">
-              <span className="text-xs text-[#676D82] tabular-nums">
-                {stringVal.length} / 240 characters
-              </span>
+                  </button>
+                );
+              })}
             </div>
-          </div>
-        )}
+          )}
 
-        {question.type === "paragraph" && (
-          <div>
-            <label htmlFor={`pg-${question.id}`} className="sr-only">
-              Your detailed response
-            </label>
-            <textarea
-              ref={textareaRef}
-              id={`pg-${question.id}`}
-              value={stringVal}
-              disabled={disabled}
-              onChange={(e) => onChange(e.target.value)}
-              placeholder="Write a clear, structured response..."
-              rows={5}
-              className="w-full rounded-xl border border-[#D4D1C7] bg-white px-4 py-3 text-[15px] leading-relaxed text-[#141726] placeholder:text-[#868B9E] transition-colors hover:border-[#B6B2A6] focus-visible:outline-none focus-visible:border-[#1E2A5A] focus-visible:ring-2 focus-visible:ring-[#3B52A8]/20 resize-none"
-            />
-            <div className="mt-1.5 flex items-center justify-between text-xs text-[#676D82] tabular-nums">
-              <span>
-                {stringVal.trim() ? stringVal.trim().split(/\s+/).length : 0} words
-              </span>
-              <span>{stringVal.length} characters</span>
+          {question.type === "short_answer" && (
+            <div className="max-w-xl">
+              <label htmlFor={`sa-${question.id}`} className="sr-only">
+                Your short answer
+              </label>
+              <Input
+                id={`sa-${question.id}`}
+                value={stringVal}
+                disabled={disabled}
+                onChange={(e) => onChange(e.target.value)}
+                placeholder="Type your concise answer here..."
+                className="h-12 text-[15px]"
+                maxLength={240}
+              />
+              <div className="mt-1.5 flex justify-end">
+                <span className="text-xs text-[#676D82] tabular-nums">
+                  {stringVal.length} / 240 characters
+                </span>
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+
+          {question.type === "paragraph" && (
+            <div>
+              <label htmlFor={`pg-${question.id}`} className="sr-only">
+                Your detailed response
+              </label>
+              <textarea
+                ref={textareaRef}
+                id={`pg-${question.id}`}
+                value={stringVal}
+                disabled={disabled}
+                onChange={(e) => onChange(e.target.value)}
+                placeholder="Write a clear, structured response..."
+                rows={5}
+                className="w-full rounded-xl border border-[#D4D1C7] bg-white px-4 py-3 text-[15px] leading-relaxed text-[#141726] placeholder:text-[#868B9E] transition-colors hover:border-[#B6B2A6] focus-visible:outline-none focus-visible:border-[#1E2A5A] focus-visible:ring-2 focus-visible:ring-[#3B52A8]/20 resize-none disabled:bg-[#F3F2EC] disabled:opacity-75"
+              />
+              <div className="mt-1.5 flex items-center justify-between text-xs text-[#676D82] tabular-nums">
+                <span>{stringVal.trim() ? stringVal.trim().split(/\s+/).length : 0} words</span>
+                <span>{stringVal.length} characters</span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Image zoom lightbox */}
       <Dialog open={Boolean(zoomSrc)} onOpenChange={(open) => !open && setZoomSrc(null)}>

@@ -29,17 +29,24 @@ export function formatShortTime(iso: string | null | undefined): string {
   }).format(d);
 }
 
-export function formatDurationSeconds(totalSeconds: number): string {
+export function formatDurationSeconds(totalSeconds: number, forceHours = false): string {
   const clamped = Math.max(0, Math.floor(totalSeconds));
   const hrs = Math.floor(clamped / 3600);
   const mins = Math.floor((clamped % 3600) / 60);
   const secs = clamped % 60;
   const mm = String(mins).padStart(2, "0");
   const ss = String(secs).padStart(2, "0");
-  if (hrs > 0) {
-    return `${String(hrs).padStart(2, "0")}:${mm}:${ss}`;
+  if (hrs > 0 || forceHours) {
+    return `${hrs}:${mm}:${ss}`;
   }
   return `${mm}:${ss}`;
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function isAnswered(value: AnswerValue | undefined): boolean {
@@ -55,6 +62,8 @@ export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   true_false: "True / False",
   short_answer: "Short Answer",
   paragraph: "Paragraph",
+  written: "Written (On Paper)",
+  file_upload: "Answer Sheet Upload",
 };
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

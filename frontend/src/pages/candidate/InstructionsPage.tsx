@@ -7,7 +7,9 @@ import {
   Cloud,
   Eye,
   Flag,
+  PenLine,
   ShieldCheck,
+  Upload,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import type { Candidate, PublicExam } from "@/lib/contract";
@@ -69,6 +71,8 @@ export function InstructionsPage() {
     }
   }
 
+  const graceMins = exam?.answerSheetGraceMinutes ?? 10;
+
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAF7]">
       <BrandHeader
@@ -76,6 +80,7 @@ export function InstructionsPage() {
           candidate ? (
             <span className="text-xs font-medium text-[#4E5468] hidden sm:inline">
               {candidate.name}
+              {candidate.extra?.rollNumber ? ` · ${candidate.extra.rollNumber}` : ""}
             </span>
           ) : null
         }
@@ -93,18 +98,38 @@ export function InstructionsPage() {
               <ShieldCheck className="h-4 w-4" />
               Before you begin
             </div>
-            <h1 className="mt-2 text-2xl sm:text-3xl font-bold text-[#141726]">{exam.title}</h1>
-            <p className="mt-2 text-sm text-[#4E5468] leading-relaxed">{exam.instructions}</p>
+            <h1 className="mt-2 text-2xl sm:text-3xl font-bold text-[#141726] break-words [overflow-wrap:anywhere]">
+              {exam.title}
+            </h1>
+
+            {exam.headerLines && exam.headerLines.length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                {exam.headerLines.map((line) => (
+                  <span
+                    key={line}
+                    className="inline-flex items-center rounded-lg border border-[#D4DCF3] bg-[#F7F9FE] px-2.5 py-1 text-xs font-medium text-[#1E2A5A]"
+                  >
+                    {line}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <p className="mt-3 text-sm text-[#4E5468] leading-relaxed">{exam.instructions}</p>
 
             {/* Key rules */}
             <div className="mt-6 grid gap-3 sm:grid-cols-2">
               <div className="rounded-xl border border-[#E7E5DE] bg-[#FAFAF7] p-4">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[#141726]">
                   <Clock className="h-4 w-4 text-[#1E2A5A]" />
-                  {exam.durationMinutes} minutes timed
+                  {exam.durationMinutes >= 60 && exam.durationMinutes % 60 === 0
+                    ? `${exam.durationMinutes / 60} hours timed`
+                    : `${exam.durationMinutes} minutes timed`}
                 </div>
                 <p className="mt-1 text-xs text-[#4E5468] leading-relaxed">
-                  The countdown runs continuously from the moment you start and auto-submits at 00:00.
+                  {exam.requireAnswerSheet
+                    ? `The main countdown runs for ${exam.durationMinutes} minutes, followed by a ${graceMins}-minute upload grace period to scan and upload your written sheets.`
+                    : "The countdown runs continuously from the moment you start and auto-submits at 00:00."}
                 </p>
               </div>
               <div className="rounded-xl border border-[#E7E5DE] bg-[#FAFAF7] p-4">
@@ -113,16 +138,45 @@ export function InstructionsPage() {
                   Automatic cloud save
                 </div>
                 <p className="mt-1 text-xs text-[#4E5468] leading-relaxed">
-                  Your answers save automatically as you type or select options, even on flaky mobile connections.
+                  Your online MCQ selections save automatically in the background, even on flaky
+                  mobile connections.
                 </p>
               </div>
+
+              {exam.requireAnswerSheet && (
+                <>
+                  <div className="rounded-xl border border-[#D4DCF3] bg-[#F7F9FE] p-4">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[#1E2A5A]">
+                      <PenLine className="h-4 w-4" />
+                      Written sections on paper
+                    </div>
+                    <p className="mt-1 text-xs text-[#4E5468] leading-relaxed">
+                      Write answers for Sections B to E clearly on paper with question numbers
+                      (Q17 to Q33). No typing box is required for written questions.
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[#D4DCF3] bg-[#F7F9FE] p-4">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[#1E2A5A]">
+                      <Upload className="h-4 w-4" />
+                      Answer sheet upload ({graceMins} min grace)
+                    </div>
+                    <p className="mt-1 text-xs text-[#4E5468] leading-relaxed">
+                      Scan all pages into ONE PDF (preferred) or image up to 10 MB. When the main
+                      timer ends, questions lock and you get {graceMins} extra minutes strictly to
+                      upload and submit.
+                    </p>
+                  </div>
+                </>
+              )}
+
               <div className="rounded-xl border border-[#E7E5DE] bg-[#FAFAF7] p-4">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[#141726]">
                   <Eye className="h-4 w-4 text-[#A85E08]" />
                   Tab-switch awareness
                 </div>
                 <p className="mt-1 text-xs text-[#4E5468] leading-relaxed">
-                  Stay inside this browser tab. Leaving or switching tabs is recorded with timestamps for review.
+                  Stay inside this browser tab. Leaving or switching tabs is recorded with
+                  timestamps for review.
                 </p>
               </div>
               <div className="rounded-xl border border-[#E7E5DE] bg-[#FAFAF7] p-4">
@@ -131,7 +185,8 @@ export function InstructionsPage() {
                   Flag and review anytime
                 </div>
                 <p className="mt-1 text-xs text-[#4E5468] leading-relaxed">
-                  Move freely across all {exam.questionCount} questions, flag items to double-check, and review before submitting.
+                  Move freely across all {exam.questionCount} questions by section, flag items to
+                  double-check, and review before submitting.
                 </p>
               </div>
             </div>
@@ -158,8 +213,8 @@ export function InstructionsPage() {
                   className="mt-0.5"
                 />
                 <span className="text-sm text-[#141726] leading-snug">
-                  I have read the instructions and understand that the {exam.durationMinutes}-minute
-                  timer starts immediately when I click Start Exam.
+                  I have read the instructions and understand that the timer starts immediately when
+                  I click Start Exam.
                 </span>
               </label>
             </div>
