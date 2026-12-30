@@ -503,8 +503,6 @@ attemptsRouter.post("/attempts/current/answer-sheet/upload-url", async (req: Req
         "x-api-version": BLOB_API_VERSION,
         "x-content-type": contentType,
         "x-vercel-blob-access": "private",
-        "x-add-random-suffix": "0",
-        "x-allow-overwrite": "1",
       },
       key,
       expiresAt: new Date(validUntilMs).toISOString(),
