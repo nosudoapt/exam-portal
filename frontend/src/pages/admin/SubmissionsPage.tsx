@@ -30,6 +30,13 @@ import {
   QUESTION_TYPE_LABELS,
 } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/controls";
 import { Input } from "@/components/ui/input";
 import {
   Dialog,
@@ -297,24 +304,34 @@ export function SubmissionsPage() {
       </div>
 
       {/* Exam filter */}
-      <div className="flex flex-col gap-1.5 sm:max-w-md">
+      <div className="flex w-full min-w-0 flex-col gap-1.5 sm:max-w-2xl">
         <label htmlFor="submissions-exam" className="text-xs font-semibold text-[#4E5468]">
           Exam
         </label>
-        <select
-          id="submissions-exam"
+        <Select
           value={examId}
           disabled={!examsLoaded || exams.length === 0}
-          onChange={(e) => setExamId(e.target.value)}
-          className="min-h-10 w-full rounded-xl border border-[#D4D1C7] bg-white px-3 py-2 text-sm text-[#141726] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B52A8] disabled:opacity-60"
+          onValueChange={setExamId}
         >
-          {exams.length === 0 && <option value="">{examsLoaded ? "No exams available" : "Loading exams..."}</option>}
-          {exams.map((e) => (
-            <option key={e.id} value={e.id}>
-              {e.title} ({e.totalMarks} marks){e.published ? ", published" : ""}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger
+            id="submissions-exam"
+            className="min-w-0 focus-visible:ring-2 focus-visible:ring-[#3B52A8] [&>span]:min-w-0 [&>span]:flex-1"
+          >
+            <SelectValue placeholder={examsLoaded ? "No exams available" : "Loading exams..."} />
+          </SelectTrigger>
+          <SelectContent className="w-[var(--radix-select-trigger-width)] max-w-[calc(100vw-2rem)]">
+            {exams.map((e) => (
+              <SelectItem key={e.id} value={e.id} textValue={e.title} className="min-w-0 whitespace-normal [&>span:last-child]:block [&>span:last-child]:min-w-0 [&>span:last-child]:flex-1">
+                <span className="block min-w-0 whitespace-normal break-words [overflow-wrap:anywhere]">
+                  <span className="block font-medium text-[#141726]">{e.title}</span>
+                  <span className="mt-0.5 block text-xs text-[#4E5468]">
+                    {e.totalMarks} marks · {e.published ? "Published" : "Unpublished"}
+                  </span>
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <p className="text-xs text-[#676D82]" aria-live="polite">
           Showing submitted attempts only.
         </p>
