@@ -294,6 +294,18 @@ export function LandingPage() {
                   <p className="mt-1 text-sm text-[#4E5468]">
                     Enter your details below to request exam access.
                   </p>
+                  {exam.headerLines && exam.headerLines.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5 lg:hidden" aria-label="Exam details">
+                      {exam.headerLines.map((line) => (
+                        <span
+                          key={line}
+                          className="inline-flex items-center rounded-lg border border-[#D4DCF3] bg-[#F7F9FE] px-2 py-0.5 text-[11px] font-medium text-[#1E2A5A]"
+                        >
+                          {line}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {formError && (

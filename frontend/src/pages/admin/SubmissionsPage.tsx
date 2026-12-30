@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Award,
@@ -10,6 +10,7 @@ import {
   FileText,
   Maximize2,
   RefreshCw,
+  Loader2,
   Save,
   Search,
   X,
@@ -34,6 +35,32 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+
+// pdf.js is only fetched when an admin opens a PDF answer sheet on the review screen.
+const PdfAnswerSheetViewer = lazy(() => import("@/components/PdfAnswerSheetViewer"));
+
+function WrittenParts({ parts }: { parts: NonNullable<SubmissionAnswerDetail["parts"]> }) {
+  return (
+    <div className="space-y-1.5">
+      {parts.map((part, i) => (
+        <div
+          key={`${part.label}-${i}`}
+          className="grid grid-cols-[auto_1fr] items-baseline gap-x-2 text-xs sm:text-sm leading-relaxed text-[#141726]"
+        >
+          <span className="font-semibold text-[#1E2A5A]">{part.label}</span>
+          <div className="min-w-0 break-words [overflow-wrap:anywhere]">
+            <span>{part.text}</span>
+            {typeof part.marks === "number" && (
+              <span className="ml-1.5 text-[11px] font-medium text-[#676D82] tabular-nums">
+                ({part.marks} {part.marks === 1 ? "mark" : "marks"})
+              </span>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function SubmissionsPage() {
   const [list, setList] = useState<SubmissionSummary[]>([]);
@@ -367,7 +394,7 @@ export function SubmissionsPage() {
 
       {/* Submission Detail & Side-by-Side Grading Modal */}
       <Dialog open={Boolean(detail) || detailLoading} onOpenChange={(o) => !o && setDetail(null)}>
-        <DialogContent className="max-w-6xl max-h-[92vh] overflow-y-auto p-5 sm:p-6">
+        <DialogContent className="max-w-6xl max-h-[92vh] overflow-y-auto overflow-x-hidden p-5 sm:p-6">
           {detailLoading || !detail ? (
             <div className="py-12 text-center text-sm text-[#676D82]">Loading submission...</div>
           ) : (
@@ -423,7 +450,7 @@ export function SubmissionsPage() {
                       <FileText className="h-4 w-4 text-[#1E2A5A]" />
                       Uploaded Answer Sheet
                     </h2>
-                    {detail.answerSheet && (
+                    {detail.answerSheet && !sheetIsPdf && (
                       <div className="flex flex-wrap items-center gap-2">
                         {detail.answerSheet.viewUrl && (
                           <Button variant="outline" size="sm" asChild>
@@ -475,13 +502,24 @@ export function SubmissionsPage() {
                       </div>
 
                       {sheetIsPdf && detail.answerSheet.viewUrl ? (
-                        <div className="bg-[#F3F2EC]">
-                          <iframe
-                            src={detail.answerSheet.viewUrl}
-                            title={`Answer sheet PDF for ${detail.candidate.name}`}
-                            className="h-[520px] w-full border-0"
+                        <Suspense
+                          fallback={
+                            <div
+                              role="status"
+                              className="flex min-h-[320px] items-center justify-center gap-2 bg-[#F3F2EC] text-sm text-[#4E5468]"
+                            >
+                              <Loader2 className="h-5 w-5 animate-spin text-[#1E2A5A]" />
+                              Loading PDF viewer...
+                            </div>
+                          }
+                        >
+                          <PdfAnswerSheetViewer
+                            key={detail.answerSheet.viewUrl}
+                            viewUrl={detail.answerSheet.viewUrl}
+                            downloadUrl={detail.answerSheet.downloadUrl}
+                            filename={detail.answerSheet.filename}
                           />
-                        </div>
+                        </Suspense>
                       ) : sheetIsImage && detail.answerSheet.viewUrl ? (
                         <div className="relative bg-[#FAFAF7] p-3">
                           <img
@@ -538,6 +576,36 @@ export function SubmissionsPage() {
 
                 {/* Right column: Per-Question Marks & MCQ Breakdown */}
                 <div className="lg:col-span-6 space-y-3">
+                  <div
+                    className="sticky top-0 z-10 rounded-xl border border-[#D4DCF3] bg-[#F7F9FE]/95 p-3 backdrop-blur"
+                    aria-live="polite"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1E2A5A]">
+                        Marks summary
+                      </p>
+                      <p className="text-sm font-bold text-[#141726] tabular-nums">
+                        Total {liveTotals.grandEarned} / {liveTotals.grandMax}
+                      </p>
+                    </div>
+                    {liveTotals.sections.length > 0 && (
+                      <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                        {liveTotals.sections.map((st) => (
+                          <div
+                            key={st.sectionId}
+                            className="rounded-lg border border-[#E7E5DE] bg-white px-2 py-1.5"
+                          >
+                            <p className="text-[11px] font-medium text-[#4E5468] break-words">
+                              {st.title}
+                            </p>
+                            <p className="text-xs font-bold text-[#141726] tabular-nums">
+                              {st.score} / {st.max}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <div className="flex items-center justify-between">
                     <h2 className="text-sm font-semibold text-[#141726]">
                       Question-by-Question Grading (
@@ -572,6 +640,39 @@ export function SubmissionsPage() {
                                     {ans.prompt}
                                   </p>
                                 )}
+                                {ans.type === "written" && ans.parts && ans.parts.length > 0 && (
+                                  <div className="mt-2">
+                                    <WrittenParts parts={ans.parts} />
+                                  </div>
+                                )}
+                                {ans.type === "written" &&
+                                  ans.alternatives &&
+                                  ans.alternatives.length > 0 &&
+                                  ans.alternatives.map((alt, altIdx) => (
+                                    <div key={altIdx} className="mt-2">
+                                      <div
+                                        className="my-2 flex items-center gap-2"
+                                        role="separator"
+                                        aria-label="OR alternative"
+                                      >
+                                        <span className="h-px flex-1 bg-[#E7E5DE]" />
+                                        <span className="rounded-full border border-[#D4DCF3] bg-[#EEF1FA] px-2 py-0.5 text-[10px] font-bold tracking-wider text-[#1E2A5A]">
+                                          OR
+                                        </span>
+                                        <span className="h-px flex-1 bg-[#E7E5DE]" />
+                                      </div>
+                                      <div className="rounded-lg border border-[#E7E5DE] bg-[#FAFAF7] p-2.5 space-y-1.5">
+                                        {alt.prompt && (
+                                          <p className="text-xs sm:text-sm font-medium leading-relaxed text-[#141726] break-words [overflow-wrap:anywhere]">
+                                            {alt.prompt}
+                                          </p>
+                                        )}
+                                        {alt.parts && alt.parts.length > 0 && (
+                                          <WrittenParts parts={alt.parts} />
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))}
                               </div>
 
                               {!isManual && (
