@@ -1,5 +1,6 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { get } from "@vercel/blob";
 import { query, withTransaction } from "../db.js";
 import {
@@ -1524,9 +1525,36 @@ adminRouter.get("/admin/submissions/export.csv", requireAdmin, async (req: Authe
   }
 });
 
-adminRouter.get("/admin/submissions/:attemptId/answer-sheet", requireAdmin, async (req: AuthedAdminRequest, res: Response) => {
+adminRouter.get("/admin/submissions/:attemptId/answer-sheet", async (req: AuthedAdminRequest, res: Response) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  timer.unref();
+  res.on("close", () => {
+    clearTimeout(timer);
+    if (!res.writableFinished) controller.abort();
+  });
   try {
-    if (!isUuid(req.params.attemptId)) {
+
+    const started = performance.now();
+    const rawToken = extractToken(req, ADMIN_COOKIE);
+    if (!rawToken || !verifySessionTokenFormat(rawToken)) {
+      res.status(401).json({ error: "unauthorized", message: "Admin authentication required." });
+      return;
+    }
+    // Authenticate and look up the sheet in a single database round trip.
+    const attemptId = isUuid(req.params.attemptId) ? req.params.attemptId : null;
+    const sheetRes = await query<{ blob_key: string | null; blob_url: string | null; filename: string; content_type: string; size_bytes: string | number }>(
+      "SELECT sh.blob_key, sh.blob_url, sh.filename, sh.content_type, sh.size_bytes " +
+      "FROM admin_sessions s JOIN admins a ON a.id = s.admin_id " +
+      "LEFT JOIN attempt_answer_sheets sh ON sh.attempt_id = $2::uuid " +
+      "WHERE s.token_hash = $1 AND s.expires_at > now() LIMIT 1",
+      [sha256(rawToken), attemptId]
+    );
+    if (sheetRes.rowCount === 0) {
+      res.status(401).json({ error: "unauthorized", message: "Admin authentication required." });
+      return;
+    }
+    if (!attemptId) {
       res.status(404).json({ error: "not_found" });
       return;
     }
@@ -1535,18 +1563,19 @@ adminRouter.get("/admin/submissions/:attemptId/answer-sheet", requireAdmin, asyn
       res.status(500).json({ error: "internal_error", message: "Blob storage not configured." });
       return;
     }
-
-    const sheetRes = await query<{ blob_key: string; filename: string; content_type: string }>(
-      `SELECT blob_key, filename, content_type FROM attempt_answer_sheets WHERE attempt_id = $1 LIMIT 1`,
-      [req.params.attemptId]
-    );
-    if (sheetRes.rowCount === 0) {
+    if (!sheetRes.rows[0].blob_key) {
       res.status(404).json({ error: "not_found", message: "No answer sheet uploaded for this submission." });
       return;
     }
+    const dbDone = performance.now();
 
     const sheet = sheetRes.rows[0];
-    const blobResult = await get(sheet.blob_key, { access: "private", token: blobToken });
+    const blobResult = await get(sheet.blob_url || sheet.blob_key || "", {
+      access: "private",
+      token: blobToken,
+      abortSignal: controller.signal,
+      headers: { "accept-encoding": "identity" },
+    });
     if (!blobResult || blobResult.statusCode !== 200 || !blobResult.stream) {
       res.status(404).json({ error: "not_found", message: "Answer sheet file missing from storage." });
       return;
@@ -1556,22 +1585,23 @@ adminRouter.get("/admin/submissions/:attemptId/answer-sheet", requireAdmin, asyn
     const safeName = sheet.filename.replace(/["\r\n]/g, "_");
     res.setHeader("Content-Type", sheet.content_type);
     res.setHeader("Content-Disposition", `${download ? "attachment" : "inline"}; filename="${safeName}"`);
-    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Cache-Control", "private, no-store, no-transform");
+    res.setHeader("Server-Timing", "db;dur=" + (dbDone - started).toFixed(1) + ", blob;dur=" + (performance.now() - dbDone).toFixed(1));
+    const size = Number(sheet.size_bytes);
+    if (Number.isSafeInteger(size) && size > 0) res.setHeader("Content-Length", String(size));
     res.setHeader("X-Content-Type-Options", "nosniff");
     // Allow same-origin framing on this admin proxy route so the review panel can embed PDF/image sheets
     res.setHeader("X-Frame-Options", "SAMEORIGIN");
     res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'");
 
+    res.flushHeaders();
     const nodeStream = Readable.fromWeb(blobResult.stream as unknown as import("node:stream/web").ReadableStream);
-    nodeStream.on("error", (err) => {
-      console.error("answer-sheet stream error", err);
-      if (!res.headersSent) res.status(500).end();
-      else res.end();
-    });
-    nodeStream.pipe(res);
+    await pipeline(nodeStream, res);
   } catch (err) {
+    if (res.destroyed && controller.signal.aborted) return;
     console.error("GET /admin/submissions/:attemptId/answer-sheet error", err);
     if (!res.headersSent) res.status(500).json({ error: "internal_error" });
+    else res.destroy();
   }
 });
 
