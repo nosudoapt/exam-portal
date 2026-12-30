@@ -1,12 +1,37 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import path from "node:path";
+import fs from "node:fs";
+
+function excludeMocksFromProd(): Plugin {
+  return {
+    name: "exclude-mocks-from-prod",
+    apply: "build",
+    closeBundle() {
+      if (process.env.VITE_USE_MOCKS === "true") return;
+      const workerPath = path.resolve(__dirname, "dist/mockServiceWorker.js");
+      if (fs.existsSync(workerPath)) {
+        fs.rmSync(workerPath, { force: true });
+      }
+    },
+  };
+}
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss(), excludeMocksFromProd()],
+  resolve: {
+    alias: {
+      "@": path.resolve(__dirname, "./src"),
+    },
+  },
   server: {
     port: 5173,
     proxy: {
-      "/api": "http://localhost:3000",
+      "/api": {
+        target: process.env.VITE_API_ORIGIN || "http://localhost:3000",
+        changeOrigin: true,
+      },
     },
   },
 });
